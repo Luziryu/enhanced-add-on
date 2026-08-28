@@ -1,0 +1,106 @@
+﻿[root at 2026-08-17 18:26:22,010]: Archipelago (0.6.8) logging initialized on Windows-11-10.0.26200-SP0 process 35452 running Python 3.13.14
+[kivy at 2026-08-17 18:26:22,204]: deps: Successfully imported "kivy_deps.angle" 0.4.0
+[kivy at 2026-08-17 18:26:22,205]: deps: Successfully imported "kivy_deps.glew" 0.3.1
+[kivy at 2026-08-17 18:26:22,206]: deps: Successfully imported "kivy_deps.sdl2" 0.8.0
+[kivy at 2026-08-17 18:26:22,206]: Kivy: v2.3.1
+[kivy at 2026-08-17 18:26:22,207]: Kivy: Installed at "D:\Archipelago\custom_tracker_attempt\Archipelago\venv\Lib\site-packages\kivy\__init__.py"
+[kivy at 2026-08-17 18:26:22,208]: Python: v3.13.14 (tags/v3.13.14:fd17997, Jun 10 2026, 13:03:48) [MSC v.1944 64 bit (AMD64)]
+[kivy at 2026-08-17 18:26:22,208]: Python: Interpreter at "D:\Archipelago\custom_tracker_attempt\Archipelago\venv\Scripts\python.exe"
+[kivy at 2026-08-17 18:26:22,987]: Audio: Providers: audio_sdl2 (audio_ffpyplayer ignored)
+[kivy at 2026-08-17 18:26:23,158]: KivyMD: 2.0.1.dev0, git-5ff9d0d, 2026-08-17 (installed at "D:\Archipelago\custom_tracker_attempt\Archipelago\venv\Lib\site-packages\kivymd\__init__.py")
+[kivy at 2026-08-17 18:26:23,215]: Factory: 195 symbols loaded
+[kivy at 2026-08-17 18:26:24,443]: Image: Providers: img_tex, img_dds, img_sdl2, img_pil (img_ffpyplayer ignored)
+[kivy at 2026-08-17 18:26:25,245]: Text: Provider: sdl2
+[kivy at 2026-08-17 18:26:26,235]: Window: Provider: sdl2
+[kivy at 2026-08-17 18:26:27,230]: GL: Using the "OpenGL" graphics system
+[kivy at 2026-08-17 18:26:27,289]: GL: GLEW initialization succeeded
+[kivy at 2026-08-17 18:26:27,290]: GL: Backend used <glew>
+[kivy at 2026-08-17 18:26:27,291]: GL: OpenGL version <b'4.6.0 NVIDIA 610.74'>
+[kivy at 2026-08-17 18:26:27,291]: GL: OpenGL vendor <b'NVIDIA Corporation'>
+[kivy at 2026-08-17 18:26:27,291]: GL: OpenGL renderer <b'NVIDIA GeForce RTX 4060 Laptop GPU/PCIe/SSE2'>
+[kivy at 2026-08-17 18:26:27,292]: GL: OpenGL parsed version: 4, 6
+[kivy at 2026-08-17 18:26:27,292]: GL: Shading version <b'4.60 NVIDIA'>
+[kivy at 2026-08-17 18:26:27,292]: GL: Texture max size <32768>
+[kivy at 2026-08-17 18:26:27,293]: GL: Texture max units <32>
+[kivy at 2026-08-17 18:26:27,436]: Window: auto add sdl2 input provider
+[kivy at 2026-08-17 18:26:27,447]: Window: virtual keyboard not allowed, single mode, not docked
+[kivy at 2026-08-17 18:26:27,623]: Clipboard: Provider: winctypes
+[kivy at 2026-08-17 18:26:34,348]: stderr: D:\Archipelago\custom_tracker_attempt\Archipelago\NetUtils.py:536: UserWarning: _speedups not available. Falling back to pure python LocationStore. Install a matching C++ compiler for your platform to compile _speedups.
+[kivy at 2026-08-17 18:26:34,349]: stderr:   warnings.warn("_speedups not available. Falling back to pure python LocationStore. "
+[kivy at 2026-08-17 18:26:35,078]: GL: NPOT texture support is available
+[kivy at 2026-08-17 18:26:35,601]: Loader: using a thread pool of 2 workers
+[kivy at 2026-08-17 18:26:35,639]: Base: Start application main loop
+[root at 2026-08-17 18:27:11,714]: Worlds module loaded in 36.07 seconds
+[Client at 2026-08-17 18:27:42,440]: Uncaught Exception:
+Traceback (most recent call last):
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\venv\Lib\site-packages\kivy\base.py", line 339, in mainloop
+    self.idle()
+    ~~~~~~~~~^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\venv\Lib\site-packages\kivy\base.py", line 383, in idle
+    self.dispatch_input()
+    ~~~~~~~~~~~~~~~~~~~^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\venv\Lib\site-packages\kivy\base.py", line 334, in dispatch_input
+    post_dispatch_input(*pop(0))
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\venv\Lib\site-packages\kivy\base.py", line 302, in post_dispatch_input
+    wid.dispatch('on_touch_up', me)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+  File "kivy\\_event.pyx", line 731, in kivy._event.EventDispatcher.dispatch
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\venv\Lib\site-packages\kivymd\uix\behaviors\ripple_behavior.py", line 413, in on_touch_up
+    return super().on_touch_up(touch)
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\venv\Lib\site-packages\kivy\uix\behaviors\button.py", line 179, in on_touch_up
+    self.dispatch('on_release')
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^
+  File "kivy\\_event.pyx", line 727, in kivy._event.EventDispatcher.dispatch
+  File "kivy\\_event.pyx", line 1307, in kivy._event.EventObservers.dispatch
+  File "kivy\\_event.pyx", line 1191, in kivy._event.EventObservers._dispatch
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\venv\Lib\site-packages\kivy\lang\builder.py", line 60, in custom_callback
+    exec(__kvlang__.co_value, idmap)
+    ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\data\launcher.kv", line 59, in <module>
+    on_release: app.component_action(self)
+    ^^^^^^^^^^^^^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\Launcher.py", line 332, in component_action
+    button.component.func()
+    ~~~~~~~~~~~~~~~~~~~~~^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\worlds\LauncherComponents.py", line 408, in _build_apworlds
+    from Launcher import open_folder
+ImportError: cannot import name 'open_folder' from 'Launcher' (D:\Archipelago\custom_tracker_attempt\Archipelago\Launcher.py)
+[Client at 2026-08-17 18:27:51,638]: Uncaught Exception:
+Traceback (most recent call last):
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\venv\Lib\site-packages\kivy\base.py", line 339, in mainloop
+    self.idle()
+    ~~~~~~~~~^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\venv\Lib\site-packages\kivy\base.py", line 383, in idle
+    self.dispatch_input()
+    ~~~~~~~~~~~~~~~~~~~^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\venv\Lib\site-packages\kivy\base.py", line 334, in dispatch_input
+    post_dispatch_input(*pop(0))
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\venv\Lib\site-packages\kivy\base.py", line 302, in post_dispatch_input
+    wid.dispatch('on_touch_up', me)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+  File "kivy\\_event.pyx", line 731, in kivy._event.EventDispatcher.dispatch
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\venv\Lib\site-packages\kivymd\uix\behaviors\ripple_behavior.py", line 413, in on_touch_up
+    return super().on_touch_up(touch)
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\venv\Lib\site-packages\kivy\uix\behaviors\button.py", line 179, in on_touch_up
+    self.dispatch('on_release')
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^
+  File "kivy\\_event.pyx", line 727, in kivy._event.EventDispatcher.dispatch
+  File "kivy\\_event.pyx", line 1307, in kivy._event.EventObservers.dispatch
+  File "kivy\\_event.pyx", line 1191, in kivy._event.EventObservers._dispatch
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\venv\Lib\site-packages\kivy\lang\builder.py", line 60, in custom_callback
+    exec(__kvlang__.co_value, idmap)
+    ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\data\launcher.kv", line 59, in <module>
+    on_release: app.component_action(self)
+    ^^^^^^^^^^^^^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\Launcher.py", line 332, in component_action
+    button.component.func()
+    ~~~~~~~~~~~~~~~~~~~~~^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\worlds\LauncherComponents.py", line 408, in _build_apworlds
+    from Launcher import open_folder
+ImportError: cannot import name 'open_folder' from 'Launcher' (D:\Archipelago\custom_tracker_attempt\Archipelago\Launcher.py)
+[kivy at 2026-08-17 18:29:55,162]: Base: Leaving application in progress...

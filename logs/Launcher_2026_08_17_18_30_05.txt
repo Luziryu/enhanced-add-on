@@ -1,0 +1,18 @@
+﻿[root at 2026-08-17 18:30:05,525]: Archipelago (0.6.8) logging initialized on Windows-11-10.0.26200-SP0 process 33912 running Python 3.13.14
+[root at 2026-08-17 18:30:29,162]: Uncaught exception
+Traceback (most recent call last):
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\Launcher.py", line 473, in <module>
+    main(parser.parse_args())
+    ~~~~^^^^^^^^^^^^^^^^^^^^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\Launcher.py", line 453, in main
+    run_component(args["component"], *args["args"])
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\Launcher.py", line 417, in run_component
+    component.run(*args)
+    ~~~~~~~~~~~~~^^^^^^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\worlds\LauncherComponents.py", line 89, in run
+    self.func(*args)
+    ~~~~~~~~~^^^^^^^
+  File "D:\Archipelago\custom_tracker_attempt\Archipelago\worlds\LauncherComponents.py", line 408, in _build_apworlds
+    from Launcher import open_folder
+ImportError: cannot import name 'open_folder' from 'Launcher' (D:\Archipelago\custom_tracker_attempt\Archipelago\Launcher.py)
