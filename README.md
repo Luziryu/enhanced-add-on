@@ -1,6 +1,6 @@
 # Universal Tracker Enhanced Add-On
 
-An extension module for the [Universal Tracker](https://github.com/alwaysintreble/TheMessengerRandomizerModAP) client that injects extra UI tabs, quality-of-life features, sound feedback, and logic analysis tools into your tracker window — without modifying the tracker itself.
+An extension module for the [Universal Tracker](https://github.com/FarisTheAncient/Archipelago) client (created by [FarisTheAncient](https://github.com/FarisTheAncient)) that injects extra UI tabs, quality-of-life features, sound feedback, and logic analysis tools into your tracker window — without modifying the tracker itself.
 
 > Built on top of the [Archipelago](https://archipelago.gg) multiworld randomizer framework.
 
@@ -36,7 +36,7 @@ This is **not a playable game**. It is an `.apworld` addon that the Universal Tr
 
 ### Summary Tab
 - At-a-glance stats: locations checked, locations in logic, hint cost, hint points, and checks needed for the next hint.
-- **BK (Barren Keys) detection**: when you have 0 in-logic locations and haven't beaten the game, the in-logic count shows `0 — BK` in bold red.
+- **BK detection**: when you have 0 in-logic locations and haven't beaten the game, the in-logic count shows `0 — BK` in bold red.
 - **Go Mode indicator** with click-to-open details popup:
   - `Complete` (green) — game is finished.
   - `Yes` (blue) — you have everything needed to beat the game right now.
@@ -90,8 +90,9 @@ On every tracker update, the addon writes a plaintext report of your current tra
 ## Installation
 
 1. Build or download `tracker_addons.apworld`.
-2. Place it in the `worlds/` folder (or `custom_worlds/`) of your **Universal Tracker** Archipelago install.
-3. Fully restart the tracker — the addon is loaded once at startup.
+2. Make sure [Universal Tracker](https://github.com/FarisTheAncient/Archipelago) (`tracker.apworld`) is installed first — this addon will not work without it.
+3. Place it in the `custom_worlds/` folder of your Archipelago install.
+4. Fully restart the tracker — the addon is loaded once at startup.
 
 > Note: structural changes (new tabs, layout changes) require a full tracker restart. Reconnecting alone is not enough.
 
@@ -100,7 +101,7 @@ On every tracker update, the addon writes a plaintext report of your current tra
 ## Requirements
 
 - [Archipelago](https://github.com/ArchipelagoMW/Archipelago) 0.6.2 or newer.
-- [Universal Tracker](https://github.com/alwaysintreble/TheMessengerRandomizerModAP) (tested with v0.3.2).
+- [Universal Tracker](https://github.com/FarisTheAncient/Archipelago) (tested with v0.3.2).
 - Kivy / KivyMD (bundled with the Archipelago client).
 
 ---
