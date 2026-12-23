@@ -30,7 +30,7 @@ logger = logging.getLogger("Client")
 
 # ── Version shown in the tracker UI ──────────────────────────────────────────
 _build_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-UT_ADDONS_VERSION: str = f"1.4.0 ({_build_time})"
+UT_ADDONS_VERSION: str = f"1.4.1 ({_build_time})"
 
 # ── Any errors that occurred while loading this module ───────────────────────
 ADDONS_ERRORS: list[str] = []
