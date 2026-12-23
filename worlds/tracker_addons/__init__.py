@@ -29,7 +29,8 @@ from MultiServer import mark_raw
 logger = logging.getLogger("Client")
 
 # ── Version shown in the tracker UI ──────────────────────────────────────────
-UT_ADDONS_VERSION: str = "1.4.0"
+_build_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+UT_ADDONS_VERSION: str = f"1.4.0 ({_build_time})"
 
 # ── Any errors that occurred while loading this module ───────────────────────
 ADDONS_ERRORS: list[str] = []
@@ -621,82 +622,86 @@ def _build_hintable_data(current_world):
     return progression, useful, filler, trap
 
 
-def _count_hintable_items(ctx, current_state=None):
+def _count_hintable_items(ctx, current_state=None, all_items_list=None):
     """Count received and total items for display in hintable tab.
     
     Args:
         ctx: Tracker context
         current_state: Optional CurrentTrackerState from updateTracker (has all_items counter)
+        all_items_list: Optional list of all items to count totals (progression + useful + filler + trap)
     
     Returns:
-        tuple: (received_counts dict, total_counts dict) where keys are EXACT item pool names
+        tuple: (received_counts dict, total_counts dict) where keys are item names
     """
     from collections import Counter
     
     received_counts = Counter()
     total_counts = Counter()
     
-    # First, build total_counts from the actual item pool (this is authoritative)
+    # Use current_state.all_items which is what the export uses for received items
+    if current_state and hasattr(current_state, 'all_items'):
+        try:
+            # all_items is already a Counter of received items
+            received_counts = Counter(current_state.all_items)
+            logger.info(f"_count_hintable_items: Got {len(received_counts)} received item counts. Sample: {dict(list(received_counts.items())[:5])}")
+        except Exception as e:
+            logger.debug(f"_count_hintable_items: error reading all_items: {e}")
+    
+    # PRIMARY: Get total counts from the item pool using player slot
+    # Note: Try multiple ways to get player_id since tracker context may not be fully initialized
     try:
+        player_id = None
+        
+        # Try different sources for player_id
+        if hasattr(ctx, 'slot') and ctx.slot is not None:
+            player_id = ctx.slot
+            logger.info(f"_count_hintable_items: Got player_id from ctx.slot = {player_id}")
+        elif hasattr(ctx, 'items_received') and ctx.items_received:
+            try:
+                player_id = ctx.items_received[0].player
+                logger.info(f"_count_hintable_items: Got player_id from items_received[0].player = {player_id}")
+            except:
+                pass
+        
         launch_mw = getattr(ctx.tracker_core, 'launch_multiworld', None)
         mw = getattr(ctx.tracker_core, 'multiworld', None)
-        player_id = getattr(ctx.tracker_core, 'player_id', None)
+        
+        logger.info(f"_count_hintable_items: Trying itempool - launch_mw={launch_mw is not None}, mw={mw is not None}, player_id={player_id}")
         
         # Try launch_multiworld first
-        if launch_mw and player_id:
+        if launch_mw and player_id and hasattr(launch_mw, 'itempool'):
             for item in launch_mw.itempool:
                 if item.player == player_id:
                     total_counts[item.name] += 1
+            if len(total_counts) > 0:
+                logger.info(f"_count_hintable_items: Got {len(total_counts)} total from launch_multiworld.itempool")
+                return received_counts, total_counts
         # Fallback: try multiworld
-        elif mw and player_id:
+        if mw and player_id and hasattr(mw, 'itempool'):
             for item in mw.itempool:
                 if item.player == player_id:
                     total_counts[item.name] += 1
+            if len(total_counts) > 0:
+                logger.info(f"_count_hintable_items: Got {len(total_counts)} total from multiworld.itempool")
+                return received_counts, total_counts
     except Exception as e:
-        logger.debug(f"_count_hintable_items: error counting total items: {e}")
+        logger.info(f"_count_hintable_items: error counting from itempool: {e}")
     
-    logger.debug(f"_count_hintable_items: total_counts = {dict(total_counts)}")
+    # FALLBACK: Use all_items_list (from progression + useful + filler + trap)
+    if all_items_list:
+        for item_name in all_items_list:
+            total_counts[item_name] += 1
+        logger.info(f"_count_hintable_items: Using all_items_list - got {len(total_counts)} total items")
     
-    # Now count received items, but ONLY for items that exist in total_counts
-    # This ensures we only show items that are actually in the pool
-    if current_state and hasattr(current_state, 'all_items'):
-        # Use all_items and try to match to pool items
-        for item_name, count in current_state.all_items.items():
-            if item_name in total_counts:
-                # Exact match - use it
-                received_counts[item_name] = count
-            else:
-                # Try to find a matching pool item (fuzzy match)
-                # This handles cases where all_items has "Arrows" but pool has "Arrows (10)"
-                for pool_item_name in total_counts.keys():
-                    if item_name in pool_item_name or pool_item_name in item_name:
-                        received_counts[pool_item_name] = count
-                        break
-    else:
-        # Fallback: count from ctx.items_received
-        try:
-            if ctx.items_received:
-                for net_item in ctx.items_received:
-                    if net_item.player == ctx.slot:
-                        try:
-                            item_name = ctx.item_names.lookup_in_slot(net_item.item, ctx.slot)
-                            # Only count if it's in the pool
-                            if item_name in total_counts:
-                                received_counts[item_name] += 1
-                        except Exception as e:
-                            logger.debug(f"_count_hintable_items: failed to lookup received item {net_item.item}: {e}")
-        except Exception as e:
-            logger.debug(f"_count_hintable_items: error counting received items: {e}")
-    
-    logger.debug(f"_count_hintable_items: received_counts = {dict(received_counts)}")
+    logger.info(f"_count_hintable_items: Final - received={len(received_counts)}, total={len(total_counts)}")
     
     return received_counts, total_counts
 
 
 def _build_hintable_display_data(progression, useful, filler, trap, received_counts=None, total_counts=None):
-    """Build display data with section headers and items, optionally showing counts.
+    """Build display data with section headers and items, showing count of received items.
     
-    Counts are shown only for Progression and Useful items, not Filler or Trap.
+    For Progression and Useful items, shows [received] count. Items not received show [0].
     """
     _SECTION_COLORS = {
         "Progression": "AF99EF",
@@ -704,6 +709,7 @@ def _build_hintable_display_data(progression, useful, filler, trap, received_cou
         "Filler":      "00EEEE",
         "Trap":        "FA8072",
     }
+    
     data = []
     for section_name, bucket in [
         ("Progression", progression),
@@ -715,20 +721,15 @@ def _build_hintable_display_data(progression, useful, filler, trap, received_cou
             color = _SECTION_COLORS.get(section_name, "FFFFFF")
             data.append({"text": f"[color={color}][b]-- {section_name} ({len(bucket)})[/b][/color]", "is_header": True})
             for name in bucket:
-                # Show counts ONLY for Progression and Useful items
+                # Show counts for Progression and Useful items
                 show_counts = section_name in ("Progression", "Useful")
                 
-                if show_counts and received_counts is not None and total_counts is not None and len(received_counts) > 0 and len(total_counts) > 0:
-                    recv = received_counts.get(name, 0)
-                    total = total_counts.get(name, 0)
-                    # Only show counts if the item exists in the item pool (total > 0)
-                    if total > 0:
-                        display_text = f"{name} ({recv}/{total})"
-                    else:
-                        # Item received but not in pool - skip it
-                        continue
+                if show_counts:
+                    recv = received_counts.get(name, 0) if received_counts else 0
+                    display_text = f"{name} [{recv}]"
                 else:
                     display_text = name
+                    
                 data.append({"text": display_text, "is_header": False, "item_name": name})
             data.append({"text": "", "is_header": True})
     
@@ -736,6 +737,87 @@ def _build_hintable_display_data(progression, useful, filler, trap, received_cou
         data = [{"text": "Connect to a game to see hintable items.", "is_header": True}]
     
     return data
+
+
+def _refresh_hintable_tab(ctx, current_state=None) -> None:
+    """Rebuild the hintable items list when new data arrives (called from update loop).
+    
+    Args:
+        ctx: Tracker context
+        current_state: CurrentTrackerState from updateTracker (has pre-computed all_items counts)
+    """
+    rv = getattr(ctx, "_hintable_rv", None)
+    header = getattr(ctx, "_hintable_header", None)
+    
+    if rv is None or header is None:
+        return
+    
+    try:
+        # Get current world and items
+        current_world = ctx.tracker_core.get_current_world()
+        progression, useful, filler, trap = _build_hintable_data(current_world)
+        
+        # Use provided current_state or get new one (avoid infinite recursion)
+        if current_state is None:
+            current_state = getattr(ctx, '_last_tracker_state', None)
+        
+        # Build complete list of all items for total counts
+        all_items_list = list(progression) + list(useful) + list(filler) + list(trap)
+        
+        # Count items - pass all_items_list so we can build total_counts from it
+        received_counts, total_counts = _count_hintable_items(ctx, current_state=current_state, all_items_list=all_items_list)
+        
+        # Build display data
+        data = _build_hintable_display_data(progression, useful, filler, trap, received_counts, total_counts)
+        
+        total = len(progression) + len(useful) + len(filler) + len(trap)
+        
+        if not data:
+            data = [{"text": "No hintable items found"}]
+        
+        # Update the RecycleView
+        ctx._hintable_full_data = list(data)
+        
+        # Reapply search filter if active
+        search = getattr(ctx, "_hintable_search", None)
+        query = search.text.strip().lower() if search else ""
+        if query:
+            rv.data = [
+                r for r in ctx._hintable_full_data
+                if query in r.get("text", "").lower()
+            ]
+        else:
+            rv.data = data
+        
+        # Update header
+        header.text = f"Hintable Items ({total})  —  use: !hint <item name>"
+        logger.debug(f"tracker_addons: Hintable Items tab refreshed ({total} items, {len(received_counts)} received)")
+    except Exception as exc:
+        logger.debug(f"tracker_addons: hintable tab refresh error: {exc}")
+
+
+# Inject refresh into the main update loop
+_original_update_tracker = None
+
+
+def _install_hintable_patch(ctx) -> None:
+    """Install the hintable tab refresh into the update loop."""
+    global _original_update_tracker
+    
+    if _original_update_tracker is None and hasattr(ctx, 'updateTracker'):
+        _original_update_tracker = ctx.updateTracker
+        # Create a closure that captures ctx
+        def wrapper():
+            result = _original_update_tracker()
+            ctx._last_tracker_state = result
+            try:
+                if hasattr(ctx, '_hintable_rv') and ctx._hintable_rv:
+                    _refresh_hintable_tab(ctx, current_state=result)
+            except Exception as e:
+                logger.debug(f"Error refreshing hintable tab after update: {e}")
+            return result
+        ctx.updateTracker = wrapper
+        logger.debug("tracker_addons: installed hintable tab patch on ctx.updateTracker")
 
 
 def _add_hintable_tab(ctx) -> None:
@@ -897,49 +979,12 @@ def _add_hintable_tab(ctx) -> None:
     ctx._hintable_header = header
     ctx.ui.add_client_tab("Hintable Items", layout)
     logger.debug("tracker_addons: Hintable Items tab added.")
+    
+    # Install the patch to refresh hintable tab whenever updateTracker is called
+    _install_hintable_patch(ctx)
 
 
-def _refresh_hintable_tab(ctx, current_state=None) -> None:
-    """Rebuild the hintable items list when the game changes.
-    
-    Args:
-        ctx: Tracker context
-        current_state: Optional CurrentTrackerState from updateTracker (has pre-computed all_items counts)
-    """
-    rv = getattr(ctx, "_hintable_rv", None)
-    header = getattr(ctx, "_hintable_header", None)
-    if rv is None:
-        return
 
-    current_world = ctx.tracker_core.get_current_world()
-    progression, useful, filler, trap = _build_hintable_data(current_world)
-    total = len(progression) + len(useful) + len(filler) + len(trap)
-    
-    # Count items using current_state if available
-    received_counts, total_counts = _count_hintable_items(ctx, current_state)
-    logger.debug(f"_refresh_hintable_tab: computed {len(received_counts)} received, {len(total_counts)} total item counts")
-    
-    data = _build_hintable_display_data(progression, useful, filler, trap, received_counts, total_counts)
-    
-    # Use different "no data" message in refresh vs initial creation
-    if not data or (len(data) == 1 and "Connect" in data[0]["text"]):
-        data = [{"text": "No hintable items found", "is_header": True}]
-
-    # Update full data cache and reapply active search filter
-    ctx._hintable_full_data = list(data)
-    search = getattr(ctx, "_hintable_search", None)
-    query = search.text.strip().lower() if search else ""
-    if query:
-        rv.data = [
-            row for row in data
-            if query in _strip_markup(row["text"]).lower()
-        ]
-    else:
-        rv.data = data
-    if header:
-        header.text = f"Hintable Items ({total})  —  use: !hint <item name>"
-    
-    logger.debug(f"tracker_addons: Hintable Items tab refreshed.")
 
 
 def _add_summary_tab(ctx) -> None:
