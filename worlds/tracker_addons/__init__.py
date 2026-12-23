@@ -29,8 +29,8 @@ from MultiServer import mark_raw
 logger = logging.getLogger("Client")
 
 # ── Version shown in the tracker UI ──────────────────────────────────────────
-UT_ADDONS_VERSION: str = "1.4.0"
-_BUILD_TIMESTAMP: str = "2026-08-21 03:25 AM"
+_build_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+UT_ADDONS_VERSION: str = f"1.4.1 ({_build_time})"
 
 # ── Any errors that occurred while loading this module ───────────────────────
 ADDONS_ERRORS: list[str] = []
@@ -166,8 +166,6 @@ def _load_settings() -> dict:
         "check_sound_enabled":   "true",
         "fanfare_sound_enabled": "true",
         "custom_export_path":    "",
-        "check_sound_volume":    "1.0",
-        "fanfare_sound_volume":  "1.0",
     }
     path = _get_settings_path()
     if os.path.exists(path):
@@ -194,17 +192,6 @@ def _save_settings(settings: dict) -> None:
     except Exception as exc:
         logger.error(f"tracker_addons: could not save settings: {exc}")
 
-
-def _save_all_settings(ctx) -> None:
-    """Save all current settings from ctx to the ini file."""
-    _save_settings({
-        "check_sound_enabled":   str(getattr(ctx, "_check_sound_enabled", True)).lower(),
-        "fanfare_sound_enabled": str(getattr(ctx, "_fanfare_sound_enabled", True)).lower(),
-        "custom_export_path":    getattr(ctx, "_custom_export_path", ""),
-        "check_sound_volume":    str(getattr(ctx, "_check_sound_volume", 1.0)),
-        "fanfare_sound_volume":  str(getattr(ctx, "_fanfare_sound_volume", 1.0)),
-    })
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Helpers
 # ─────────────────────────────────────────────────────────────────────────────
@@ -216,13 +203,13 @@ def _strip_markup(text: str) -> str:
 
 
 def _strip_all_markup(text: str) -> str:
-    """Strip all Kivy markup tags including escaped \\[ forms."""
+    """Strip all Kivy markup tags including partially-escaped forms."""
     import re
-    # Handle escaped-bracket form first: \[tag\] → remove entirely
-    text = re.sub(r'\\\[/?[a-zA-Z][^\]\\]*\\\]', '', text)
-    # Handle normal form: [tag] → remove
+    # Remove \[tag] (escaped open, normal close)
+    text = re.sub(r'\\\[/?[a-zA-Z][^\]]*\]', '', text)
+    # Remove [tag] (normal form)
     text = re.sub(r'\[/?[a-zA-Z][^\]]*\]', '', text)
-    # Clean up any leftover escape artifacts
+    # Remove any remaining \[ or \] escape artifacts
     text = text.replace('\\[', '').replace('\\]', '')
     return text
 
@@ -242,10 +229,26 @@ def _get_auto_export_path(ctx) -> str:
     custom = getattr(ctx, "_custom_export_path", "").strip()
     if custom:
         try:
-            os.makedirs(os.path.dirname(os.path.abspath(custom)), exist_ok=True)
-            return custom
-        except Exception:
-            pass
+            custom = os.path.expandvars(os.path.expanduser(custom))
+            # If custom path is a directory, append a default filename
+            if os.path.isdir(custom) or (not os.path.exists(custom) and not custom.endswith(('.txt', '.log'))):
+                # Treat as directory
+                tracker_core = ctx.tracker_core
+                game = tracker_core.game or ""
+                slot = tracker_core.slot_name or ""
+                if game and slot:
+                    safe = re.sub(r'[\\/:*?"<>|]', "_", f"{game} - {slot}")
+                    filename = f"{safe}.txt"
+                else:
+                    filename = "tracker_export.txt"
+                return os.path.join(custom, filename)
+            else:
+                # Treat as file path
+                os.makedirs(os.path.dirname(os.path.abspath(custom)), exist_ok=True)
+                return custom
+        except Exception as exc:
+            logger.debug(f"_get_auto_export_path: could not use custom path - {exc}")
+    
     folder = _get_export_folder()
     tracker_core = ctx.tracker_core
     game = tracker_core.game or ""
@@ -592,55 +595,13 @@ def _record_to_history(slot_name: str) -> None:
         logger.error(f"tracker_addons: could not write History.txt - {exc}")
 
 
-def _add_hintable_tab(ctx) -> None:
-    """Build and add a 'Hintable Items' tab to the tracker UI."""
-    from kivy.uix.boxlayout import BoxLayout
-    from kivy.metrics import dp
-    from kivy.lang import Builder
-    from kvui import MDLabel, MDRecycleView
+def _build_hintable_data(current_world):
+    """Build progression/useful/filler/trap item buckets from current world."""
     from BaseClasses import ItemClassification
-
-    current_world = ctx.tracker_core.get_current_world()
+    
     blacklist = getattr(current_world, "hint_blacklist", frozenset()) if current_world else frozenset()
-
-    # Count how many of each item exist in the seed for this player
-    item_counts = {}
-    # Track which items are actually shuffled (appear in other players' worlds or unplaced pool)
-    shuffled_items = set()
-    try:
-        mw = ctx.tracker_core.multiworld
-        pid = ctx.tracker_core.player_id
-        if mw and pid:
-            # Count from placed items
-            for location in mw.get_filled_locations():
-                if location.item and location.item.player == pid:
-                    name = location.item.name
-                    item_counts[name] = item_counts.get(name, 0) + 1
-                    # If the item is in another player's world, it's shuffled
-                    if location.player != pid:
-                        shuffled_items.add(name)
-            # Count from unplaced itempool (these are definitely shuffled)
-            for item in mw.itempool:
-                if item.player == pid:
-                    item_counts[item.name] = item_counts.get(item.name, 0) + 1
-                    shuffled_items.add(item.name)
-            # Also count precollected/starting items as part of the total
-            for item in mw.precollected_items.get(pid, []):
-                item_counts[item.name] = item_counts.get(item.name, 0) + 1
-    except Exception:
-        pass
-
-    # Count how many of each item the player has received (from tracker state)
-    received_counts = {}
-    try:
-        tracker_state = getattr(ctx, "_last_tracker_state", None)
-        if tracker_state and tracker_state.all_items:
-            received_counts = dict(tracker_state.all_items)
-    except Exception:
-        pass
-
-    # Bucket items by classification
     progression, useful, filler, trap = [], [], [], []
+    
     if current_world:
         for name in sorted(current_world.item_name_to_id.keys()):
             if name in blacklist:
@@ -657,17 +618,98 @@ def _add_hintable_tab(ctx) -> None:
                     filler.append(name)
             except Exception:
                 filler.append(name)
+    
+    return progression, useful, filler, trap
 
-    total = len(progression) + len(useful) + len(filler) + len(trap)
 
-    # Build data list with section headers interleaved
-    # Colors matching the AP Hints tab item flag colors
+def _count_hintable_items(ctx, current_state=None, all_items_list=None):
+    """Count received and total items for display in hintable tab.
+    
+    Args:
+        ctx: Tracker context
+        current_state: Optional CurrentTrackerState from updateTracker (has all_items counter)
+        all_items_list: Optional list of all items to count totals (progression + useful + filler + trap)
+    
+    Returns:
+        tuple: (received_counts dict, total_counts dict) where keys are item names
+    """
+    from collections import Counter
+    
+    received_counts = Counter()
+    total_counts = Counter()
+    
+    # Use current_state.all_items which is what the export uses for received items
+    if current_state and hasattr(current_state, 'all_items'):
+        try:
+            # all_items is already a Counter of received items
+            received_counts = Counter(current_state.all_items)
+            logger.info(f"_count_hintable_items: Got {len(received_counts)} received item counts. Sample: {dict(list(received_counts.items())[:5])}")
+        except Exception as e:
+            logger.debug(f"_count_hintable_items: error reading all_items: {e}")
+    
+    # PRIMARY: Get total counts from the item pool using player slot
+    # Note: Try multiple ways to get player_id since tracker context may not be fully initialized
+    try:
+        player_id = None
+        
+        # Try different sources for player_id
+        if hasattr(ctx, 'slot') and ctx.slot is not None:
+            player_id = ctx.slot
+            logger.info(f"_count_hintable_items: Got player_id from ctx.slot = {player_id}")
+        elif hasattr(ctx, 'items_received') and ctx.items_received:
+            try:
+                player_id = ctx.items_received[0].player
+                logger.info(f"_count_hintable_items: Got player_id from items_received[0].player = {player_id}")
+            except:
+                pass
+        
+        launch_mw = getattr(ctx.tracker_core, 'launch_multiworld', None)
+        mw = getattr(ctx.tracker_core, 'multiworld', None)
+        
+        logger.info(f"_count_hintable_items: Trying itempool - launch_mw={launch_mw is not None}, mw={mw is not None}, player_id={player_id}")
+        
+        # Try launch_multiworld first
+        if launch_mw and player_id and hasattr(launch_mw, 'itempool'):
+            for item in launch_mw.itempool:
+                if item.player == player_id:
+                    total_counts[item.name] += 1
+            if len(total_counts) > 0:
+                logger.info(f"_count_hintable_items: Got {len(total_counts)} total from launch_multiworld.itempool")
+                return received_counts, total_counts
+        # Fallback: try multiworld
+        if mw and player_id and hasattr(mw, 'itempool'):
+            for item in mw.itempool:
+                if item.player == player_id:
+                    total_counts[item.name] += 1
+            if len(total_counts) > 0:
+                logger.info(f"_count_hintable_items: Got {len(total_counts)} total from multiworld.itempool")
+                return received_counts, total_counts
+    except Exception as e:
+        logger.info(f"_count_hintable_items: error counting from itempool: {e}")
+    
+    # FALLBACK: Use all_items_list (from progression + useful + filler + trap)
+    if all_items_list:
+        for item_name in all_items_list:
+            total_counts[item_name] += 1
+        logger.info(f"_count_hintable_items: Using all_items_list - got {len(total_counts)} total items")
+    
+    logger.info(f"_count_hintable_items: Final - received={len(received_counts)}, total={len(total_counts)}")
+    
+    return received_counts, total_counts
+
+
+def _build_hintable_display_data(progression, useful, filler, trap, received_counts=None, total_counts=None):
+    """Build display data with section headers and items, showing count of received items.
+    
+    For Progression and Useful items, shows [received] count. Items not received show [0].
+    """
     _SECTION_COLORS = {
-        "Progression": "AF99EF",  # plum
-        "Useful":      "6D8BE8",  # slateblue
-        "Filler":      "00EEEE",  # cyan
-        "Trap":        "FA8072",  # salmon
+        "Progression": "AF99EF",
+        "Useful":      "6D8BE8",
+        "Filler":      "00EEEE",
+        "Trap":        "FA8072",
     }
+    
     data = []
     for section_name, bucket in [
         ("Progression", progression),
@@ -677,20 +719,132 @@ def _add_hintable_tab(ctx) -> None:
     ]:
         if bucket:
             color = _SECTION_COLORS.get(section_name, "FFFFFF")
-            data.append({"text": f"[color={color}][b]-- {section_name} ({len(bucket)})[/b][/color]"})
+            data.append({"text": f"[color={color}][b]-- {section_name} ({len(bucket)})[/b][/color]", "is_header": True})
             for name in bucket:
-                pool_count = item_counts.get(name, 0)
-                got_count = received_counts.get(name, 0)
-                if pool_count > 1 and name in shuffled_items:
-                    data.append({"text": f"{name} [color=888888]({got_count}/{pool_count})[/color]"})
-                elif pool_count == 1 and got_count >= 1:
-                    data.append({"text": f"{name} [color=888888](1/1)[/color]"})
+                # Show counts for Progression and Useful items
+                show_counts = section_name in ("Progression", "Useful")
+                
+                if show_counts:
+                    recv = received_counts.get(name, 0) if received_counts else 0
+                    display_text = f"{name} [{recv}]"
                 else:
-                    data.append({"text": name})
-            data.append({"text": ""})  # spacer
-
+                    display_text = name
+                    
+                data.append({"text": display_text, "is_header": False, "item_name": name})
+            data.append({"text": "", "is_header": True})
+    
     if not data:
-        data = [{"text": "Connect to a game to see hintable items."}]
+        data = [{"text": "Connect to a game to see hintable items.", "is_header": True}]
+    
+    return data
+
+
+def _refresh_hintable_tab(ctx, current_state=None) -> None:
+    """Rebuild the hintable items list when new data arrives (called from update loop).
+    
+    Args:
+        ctx: Tracker context
+        current_state: CurrentTrackerState from updateTracker (has pre-computed all_items counts)
+    """
+    rv = getattr(ctx, "_hintable_rv", None)
+    header = getattr(ctx, "_hintable_header", None)
+    
+    if rv is None or header is None:
+        return
+    
+    try:
+        # Get current world and items
+        current_world = ctx.tracker_core.get_current_world()
+        progression, useful, filler, trap = _build_hintable_data(current_world)
+        
+        # Use provided current_state or get new one (avoid infinite recursion)
+        if current_state is None:
+            current_state = getattr(ctx, '_last_tracker_state', None)
+        
+        # Build complete list of all items for total counts
+        all_items_list = list(progression) + list(useful) + list(filler) + list(trap)
+        
+        # Count items - pass all_items_list so we can build total_counts from it
+        received_counts, total_counts = _count_hintable_items(ctx, current_state=current_state, all_items_list=all_items_list)
+        
+        # Build display data
+        data = _build_hintable_display_data(progression, useful, filler, trap, received_counts, total_counts)
+        
+        total = len(progression) + len(useful) + len(filler) + len(trap)
+        
+        if not data:
+            data = [{"text": "No hintable items found"}]
+        
+        # Update the RecycleView
+        ctx._hintable_full_data = list(data)
+        
+        # Reapply search filter if active
+        search = getattr(ctx, "_hintable_search", None)
+        query = search.text.strip().lower() if search else ""
+        if query:
+            rv.data = [
+                r for r in ctx._hintable_full_data
+                if query in r.get("text", "").lower()
+            ]
+        else:
+            rv.data = data
+        
+        # Update header
+        header.text = f"Hintable Items ({total})  —  use: !hint <item name>"
+        logger.debug(f"tracker_addons: Hintable Items tab refreshed ({total} items, {len(received_counts)} received)")
+    except Exception as exc:
+        logger.debug(f"tracker_addons: hintable tab refresh error: {exc}")
+
+
+# Inject refresh into the main update loop
+_original_update_tracker = None
+
+
+def _install_hintable_patch(ctx) -> None:
+    """Install the hintable tab refresh into the update loop."""
+    global _original_update_tracker
+    
+    if _original_update_tracker is None and hasattr(ctx, 'updateTracker'):
+        _original_update_tracker = ctx.updateTracker
+        # Create a closure that captures ctx
+        def wrapper():
+            result = _original_update_tracker()
+            ctx._last_tracker_state = result
+            try:
+                if hasattr(ctx, '_hintable_rv') and ctx._hintable_rv:
+                    _refresh_hintable_tab(ctx, current_state=result)
+            except Exception as e:
+                logger.debug(f"Error refreshing hintable tab after update: {e}")
+            return result
+        ctx.updateTracker = wrapper
+        logger.debug("tracker_addons: installed hintable tab patch on ctx.updateTracker")
+
+
+def _add_hintable_tab(ctx) -> None:
+    """Build and add a 'Hintable Items' tab to the tracker UI."""
+    logger.debug("tracker_addons: _add_hintable_tab START")
+    
+    import time
+    from kivy.uix.boxlayout import BoxLayout
+    from kivy.metrics import dp
+    from kivy.lang import Builder
+    from kvui import MDLabel, MDRecycleView, SelectableLabel, SelectableRecycleBoxLayout, MDTextField
+    from kivymd.app import MDApp
+
+    current_world = ctx.tracker_core.get_current_world()
+    progression, useful, filler, trap = _build_hintable_data(current_world)
+
+    total = len(progression) + len(useful) + len(filler) + len(trap)
+    logger.debug(f"tracker_addons: _add_hintable_tab building data - total items: {total}")
+
+    # Compute item counts - no current_state available on initial creation
+    logger.debug("tracker_addons: _add_hintable_tab calling _count_hintable_items")
+    received_counts, total_counts = _count_hintable_items(ctx, current_state=None)
+    
+    logger.debug(f"tracker_addons: _add_hintable_tab computed {len(received_counts)} received, {len(total_counts)} total item counts")
+
+    # Build data list with section headers interleaved (now with counts)
+    data = _build_hintable_display_data(progression, useful, filler, trap, received_counts, total_counts)
 
     # Load the KV rule once — mirrors TrackerView exactly, but uses
     # HintableLabel as viewclass so we can override click behaviour.
@@ -723,16 +877,13 @@ def _add_hintable_tab(ctx) -> None:
 """)
         _add_hintable_tab._kv_loaded = True
 
-    from kvui import SelectableLabel, SelectableRecycleBoxLayout
-    from kivymd.app import MDApp
-    from kivy.core.clipboard import Clipboard
-
     class HintableLabel(SelectableLabel):
-        """SelectableLabel that fills the command box with !hint <name>."""
+        """SelectableLabel that sends hint command on double-click."""
 
         def on_touch_down(self, touch):
             if not self.collide_point(*touch.pos):
                 return super().on_touch_down(touch)
+            
             # Strip markup to get plain text
             try:
                 from kivy.core.text.markup import MarkupLabel as ML
@@ -741,29 +892,50 @@ def _add_hintable_tab(ctx) -> None:
             except Exception:
                 plain = self.text
             plain = plain.replace("&amp;", "&").replace("&bl;", "[").replace("&br;", "]").strip()
+            
+            # If there are counts in format "ItemName (recv/total)", extract just the item name
+            if " (" in plain and plain.endswith(")"):
+                plain = plain.rsplit(" (", 1)[0].strip()
 
             # Skip header rows (section titles start with "--")
             if plain.startswith("--") or not plain:
                 return super().on_touch_down(touch)
 
-            # Strip item count suffix like "(x2)", "(1/3)", "(0/3)"
-            import re as _re
-            plain = _re.sub(r'\s*\(\d+/\d+\)\s*$', '', plain).strip()
-            plain = _re.sub(r'\s*\(x\d+\)\s*$', '', plain).strip()
-
-            # Copy name to clipboard
-            Clipboard.copy(plain)
-
-            # Always fill: !hint <item name>
-            cmdinput = MDApp.get_running_app().textinput
-            cmdinput.text = f"!hint {plain}"
-
-            # Highlight the row
-            if self.selected:
-                self.parent.clear_selection()
+            # Check for double-click
+            now = time.time()
+            last_touch_time = getattr(self, '_last_touch_time', 0)
+            last_touch_pos = getattr(self, '_last_touch_pos', None)
+            
+            is_double_click = (now - last_touch_time < 0.3 and 
+                               last_touch_pos and
+                               abs(touch.x - last_touch_pos[0]) < 20 and
+                               abs(touch.y - last_touch_pos[1]) < 20)
+            
+            self._last_touch_time = now
+            self._last_touch_pos = (touch.x, touch.y)
+            
+            if is_double_click:
+                # Double-click detected - send hint command
+                try:
+                    app = MDApp.get_running_app()
+                    
+                    # Submit the hint command directly via the command processor
+                    hint_command = f"!hint {plain}"
+                    app.commandprocessor(hint_command)
+                    
+                    _show_toast(f"Hinting for: {plain}", "00FF7F")
+                    return True
+                except Exception as exc:
+                    logger.debug(f"Double-click hint error: {exc}")
+                    _show_toast(f"Hint failed: {str(exc)[:40]}", "FF6B6B")
+                    return True
             else:
-                self.parent.select_with_touch(self.index, touch)
-            return True
+                # Single click - just highlight the row (no fill/copy)
+                if self.selected:
+                    self.parent.clear_selection()
+                else:
+                    self.parent.select_with_touch(self.index, touch)
+                return True
 
     class HintableItemsView(MDRecycleView):
         pass
@@ -782,8 +954,7 @@ def _add_hintable_tab(ctx) -> None:
     ctx._hintable_full_data = list(data)  # unfiltered copy
 
     # Search box at the bottom of the tab
-    from kvui import MDTextField as _MDTextField
-    hintable_search = _MDTextField(
+    hintable_search = MDTextField(
         hint_text="Filter items...",
         size_hint_y=None,
         height=dp(36),
@@ -808,115 +979,12 @@ def _add_hintable_tab(ctx) -> None:
     ctx._hintable_header = header
     ctx.ui.add_client_tab("Hintable Items", layout)
     logger.debug("tracker_addons: Hintable Items tab added.")
+    
+    # Install the patch to refresh hintable tab whenever updateTracker is called
+    _install_hintable_patch(ctx)
 
 
-def _refresh_hintable_tab(ctx) -> None:
-    """Rebuild the hintable items list when the game changes."""
-    rv = getattr(ctx, "_hintable_rv", None)
-    header = getattr(ctx, "_hintable_header", None)
-    if rv is None:
-        return
 
-    from BaseClasses import ItemClassification
-
-    current_world = ctx.tracker_core.get_current_world()
-    blacklist = getattr(current_world, "hint_blacklist", frozenset()) if current_world else frozenset()
-
-    # Count how many of each item exist in the seed for this player
-    item_counts = {}
-    shuffled_items = set()
-    try:
-        mw = ctx.tracker_core.multiworld
-        pid = ctx.tracker_core.player_id
-        if mw and pid:
-            for location in mw.get_filled_locations():
-                if location.item and location.item.player == pid:
-                    name = location.item.name
-                    item_counts[name] = item_counts.get(name, 0) + 1
-                    if location.player != pid:
-                        shuffled_items.add(name)
-            for item in mw.itempool:
-                if item.player == pid:
-                    item_counts[item.name] = item_counts.get(item.name, 0) + 1
-                    shuffled_items.add(item.name)
-            for item in mw.precollected_items.get(pid, []):
-                item_counts[item.name] = item_counts.get(item.name, 0) + 1
-    except Exception:
-        pass
-
-    # Count how many of each item the player has received (from tracker state)
-    received_counts = {}
-    try:
-        tracker_state = getattr(ctx, "_last_tracker_state", None)
-        if tracker_state and tracker_state.all_items:
-            received_counts = dict(tracker_state.all_items)
-    except Exception:
-        pass
-
-    progression, useful, filler, trap = [], [], [], []
-    if current_world:
-        for name in sorted(current_world.item_name_to_id.keys()):
-            if name in blacklist:
-                continue
-            try:
-                item = current_world.create_item(name)
-                if ItemClassification.progression in item.classification:
-                    progression.append(name)
-                elif ItemClassification.trap in item.classification:
-                    trap.append(name)
-                elif ItemClassification.useful in item.classification:
-                    useful.append(name)
-                else:
-                    filler.append(name)
-            except Exception:
-                filler.append(name)
-
-    total = len(progression) + len(useful) + len(filler) + len(trap)
-
-    _SECTION_COLORS = {
-        "Progression": "AF99EF",
-        "Useful":      "6D8BE8",
-        "Filler":      "00EEEE",
-        "Trap":        "FA8072",
-    }
-    data = []
-    for section_name, bucket in [
-        ("Progression", progression),
-        ("Useful",      useful),
-        ("Filler",      filler),
-        ("Trap",        trap),
-    ]:
-        if bucket:
-            color = _SECTION_COLORS.get(section_name, "FFFFFF")
-            data.append({"text": f"[color={color}][b]-- {section_name} ({len(bucket)})[/b][/color]"})
-            for name in bucket:
-                pool_count = item_counts.get(name, 0)
-                got_count = received_counts.get(name, 0)
-                if pool_count > 1 and name in shuffled_items:
-                    data.append({"text": f"{name} [color=888888]({got_count}/{pool_count})[/color]"})
-                elif pool_count == 1 and got_count >= 1:
-                    data.append({"text": f"{name} [color=888888](1/1)[/color]"})
-                else:
-                    data.append({"text": name})
-            data.append({"text": ""})
-
-    if not data:
-        data = [{"text": "No hintable items found"}]
-
-    # Update full data cache and reapply active search filter
-    ctx._hintable_full_data = list(data)
-    search = getattr(ctx, "_hintable_search", None)
-    query = search.text.strip().lower() if search else ""
-    if query:
-        rv.data = [
-            row for row in data
-            if query in _strip_markup(row["text"]).lower()
-        ]
-    else:
-        rv.data = data
-    if header:
-        header.text = f"Hintable Items ({total})  —  use: !hint <item name>"
-    logger.debug(f"tracker_addons: Hintable Items tab refreshed for {ctx.tracker_core.game}.")
 
 
 def _add_summary_tab(ctx) -> None:
@@ -962,47 +1030,6 @@ def _add_summary_tab(ctx) -> None:
     lbl_hint_pts   = make_val()
     lbl_next_hint  = make_val()
     lbl_go_mode    = make_val()
-
-    # Click handler for Go Mode — shows a tooltip with details
-    def _on_go_mode_click(instance, touch):
-        if not instance.collide_point(*touch.pos):
-            return False
-        details = getattr(ctx, "_go_mode_details", "")
-        if not details:
-            return False
-        # Show a small popup with the details
-        from kivy.uix.popup import Popup
-        from kivy.uix.scrollview import ScrollView
-        from kivymd.uix.label import MDLabel as _MDL
-
-        detail_lbl = _MDL(
-            text=details,
-            markup=True,
-            halign="left",
-            valign="top",
-            size_hint_y=None,
-            padding=(dp(12), dp(12)),
-        )
-        detail_lbl.bind(texture_size=lambda inst, val: setattr(inst, 'height', val[1]))
-        detail_lbl.bind(width=lambda inst, val: setattr(inst, 'text_size', (val - dp(24), None)))
-
-        scroll = ScrollView(size_hint=(1, 1))
-        scroll.add_widget(detail_lbl)
-
-        popup = Popup(
-            title="Go Mode Details",
-            content=scroll,
-            size_hint=(0.6, 0.5),
-            pos_hint={"center_x": 0.5, "center_y": 0.5},
-            auto_dismiss=True,
-            separator_color=(0.3, 0.3, 0.3, 1),
-            title_color=(1, 1, 1, 1),
-            background_color=(0.12, 0.12, 0.12, 0.95),
-        )
-        popup.open()
-        return True
-
-    lbl_go_mode.bind(on_touch_down=_on_go_mode_click)
 
     for key, val in [
         ("Locations checked :", lbl_checked),
@@ -1192,7 +1219,11 @@ def _add_summary_tab(ctx) -> None:
 
     def on_sound_toggle(instance, value):
         ctx._check_sound_enabled = value
-        _save_all_settings(ctx)
+        _save_settings({
+            "check_sound_enabled":   str(value).lower(),
+            "fanfare_sound_enabled": str(getattr(ctx, "_fanfare_sound_enabled", True)).lower(),
+            "custom_export_path":    getattr(ctx, "_custom_export_path", ""),
+        })
 
     sound_checkbox.bind(active=on_sound_toggle)
     ctx._check_sound_enabled = getattr(ctx, "_check_sound_enabled", True)
@@ -1200,59 +1231,13 @@ def _add_summary_tab(ctx) -> None:
     def _play_check_test(inst):
         snd = getattr(ctx, "_check_sound", None)
         if snd:
-            try:
-                snd.volume = getattr(ctx, "_check_sound_volume", 1.0)
-                snd.stop(); snd.play()
+            try: snd.stop(); snd.play()
             except Exception: pass
 
     sound_row.add_widget(sound_label)
     sound_row.add_widget(sound_checkbox)
     sound_row.add_widget(_make_test_btn(_play_check_test))
     settings_panel.add_widget(sound_row)
-
-    # Check sound volume slider
-    from kivy.uix.slider import Slider as _Slider
-    check_vol_row = BoxLayout(
-        orientation="horizontal",
-        size_hint_y=None,
-        height=_dp(36),
-        spacing=_dp(6),
-    )
-    check_vol_label = MDLabel(
-        text="  Volume",
-        size_hint=(None, None),
-        width=_dp(70),
-        height=_dp(36),
-        halign="left",
-    )
-    check_vol_slider = _Slider(
-        min=0.0, max=1.0,
-        value=getattr(ctx, "_check_sound_volume", 1.0),
-        size_hint=(1, None),
-        height=_dp(36),
-    )
-    check_vol_pct = MDLabel(
-        text=f"{int(getattr(ctx, '_check_sound_volume', 1.0) * 100)}%",
-        size_hint=(None, None),
-        width=_dp(50),
-        height=_dp(36),
-        halign="right",
-    )
-
-    def on_check_vol(instance, value):
-        ctx._check_sound_volume = round(value, 2)
-        check_vol_pct.text = f"{int(value * 100)}%"
-        snd = getattr(ctx, "_check_sound", None)
-        if snd:
-            try: snd.volume = value
-            except Exception: pass
-        _save_all_settings(ctx)
-
-    check_vol_slider.bind(value=on_check_vol)
-    check_vol_row.add_widget(check_vol_label)
-    check_vol_row.add_widget(check_vol_slider)
-    check_vol_row.add_widget(check_vol_pct)
-    settings_panel.add_widget(check_vol_row)
 
     # Goal fanfare (with toggle + test button)
     fanfare_row = BoxLayout(
@@ -1275,7 +1260,11 @@ def _add_summary_tab(ctx) -> None:
 
     def on_fanfare_toggle(instance, value):
         ctx._fanfare_sound_enabled = value
-        _save_all_settings(ctx)
+        _save_settings({
+            "check_sound_enabled":   str(getattr(ctx, "_check_sound_enabled", True)).lower(),
+            "fanfare_sound_enabled": str(value).lower(),
+            "custom_export_path":    getattr(ctx, "_custom_export_path", ""),
+        })
 
     fanfare_checkbox.bind(active=on_fanfare_toggle)
     ctx._fanfare_sound_enabled = getattr(ctx, "_fanfare_sound_enabled", True)
@@ -1283,58 +1272,13 @@ def _add_summary_tab(ctx) -> None:
     def _play_fanfare_test(inst):
         snd = getattr(ctx, "_fanfare_sound", None)
         if snd:
-            try:
-                snd.volume = getattr(ctx, "_fanfare_sound_volume", 1.0)
-                snd.stop(); snd.play()
+            try: snd.stop(); snd.play()
             except Exception: pass
 
     fanfare_row.add_widget(fanfare_label)
     fanfare_row.add_widget(fanfare_checkbox)
     fanfare_row.add_widget(_make_test_btn(_play_fanfare_test))
     settings_panel.add_widget(fanfare_row)
-
-    # Fanfare volume slider
-    fanfare_vol_row = BoxLayout(
-        orientation="horizontal",
-        size_hint_y=None,
-        height=_dp(36),
-        spacing=_dp(6),
-    )
-    fanfare_vol_label = MDLabel(
-        text="  Volume",
-        size_hint=(None, None),
-        width=_dp(70),
-        height=_dp(36),
-        halign="left",
-    )
-    fanfare_vol_slider = _Slider(
-        min=0.0, max=1.0,
-        value=getattr(ctx, "_fanfare_sound_volume", 1.0),
-        size_hint=(1, None),
-        height=_dp(36),
-    )
-    fanfare_vol_pct = MDLabel(
-        text=f"{int(getattr(ctx, '_fanfare_sound_volume', 1.0) * 100)}%",
-        size_hint=(None, None),
-        width=_dp(50),
-        height=_dp(36),
-        halign="right",
-    )
-
-    def on_fanfare_vol(instance, value):
-        ctx._fanfare_sound_volume = round(value, 2)
-        fanfare_vol_pct.text = f"{int(value * 100)}%"
-        snd = getattr(ctx, "_fanfare_sound", None)
-        if snd:
-            try: snd.volume = value
-            except Exception: pass
-        _save_all_settings(ctx)
-
-    fanfare_vol_slider.bind(value=on_fanfare_vol)
-    fanfare_vol_row.add_widget(fanfare_vol_label)
-    fanfare_vol_row.add_widget(fanfare_vol_slider)
-    fanfare_vol_row.add_widget(fanfare_vol_pct)
-    settings_panel.add_widget(fanfare_vol_row)
 
     # ── Custom export path row ──
     from kvui import MDTextField
@@ -1367,7 +1311,11 @@ def _add_summary_tab(ctx) -> None:
     def on_save_path(instance):
         path = export_path_input.text.strip()
         ctx._custom_export_path = path
-        _save_all_settings(ctx)
+        _save_settings({
+            "check_sound_enabled":   str(getattr(ctx, "_check_sound_enabled", True)).lower(),
+            "fanfare_sound_enabled": str(getattr(ctx, "_fanfare_sound_enabled", True)).lower(),
+            "custom_export_path":    path,
+        })
         logger.info(f"tracker_addons: custom export path set to: {path or '(default)'}")
 
     save_path_btn.bind(on_release=on_save_path)
@@ -1524,18 +1472,6 @@ def _add_summary_tab(ctx) -> None:
         logger.info(f"Switching to slot: {new_slot} @ {host_part}")
         from Utils import async_start
 
-        # Close the Location Lookup detail panel if it's open — it has stale data
-        close_detail = getattr(ctx, "_location_lookup_close_detail", None)
-        if close_detail:
-            try:
-                close_detail()
-            except Exception:
-                pass
-
-        # Reset check sound state IMMEDIATELY before the async switch
-        ctx._prev_checked_locations = None
-        ctx._prev_game_done = None  # don't know new slot's state yet
-
         async def _switch():
             # Reset toast state before switching
             ctx._toast_initialized      = False
@@ -1624,19 +1560,7 @@ def _refresh_summary_tab(ctx, current_state) -> None:
     in_logic     = len(current_state.in_logic_locations)
 
     labels["checked"].text  = f"{checked_locs} / {total_locs}"
-
-    # Detect BK status: 0 in-logic, game not beaten, unchecked locations remain
-    tracker_core_s = ctx.tracker_core
-    current_world_s = tracker_core_s.get_current_world()
-    is_beaten = False
-    if current_world_s and current_state.state:
-        mw_s = tracker_core_s.multiworld
-        is_beaten = mw_s.has_beaten_game(current_state.state, current_world_s.player)
-
-    if in_logic == 0 and not is_beaten and checked_locs < total_locs:
-        labels["in_logic"].text = "[color=FF3030][b]0 — BK[/b][/color]"
-    else:
-        labels["in_logic"].text = str(in_logic)
+    labels["in_logic"].text = str(in_logic)
 
     hint_cost_pct = getattr(ctx, "hint_cost", None)
     hint_points   = getattr(ctx, "hint_points", None)
@@ -1672,118 +1596,13 @@ def _refresh_summary_tab(ctx, current_state) -> None:
     current_world = tracker_core.get_current_world()
     if current_world and current_state.state:
         mw = tracker_core.multiworld
-        pid = current_world.player
-        real_item_names = set(current_world.item_name_to_id.keys())
-
-        # Check if game is actually finished (server confirmed OR all locations done + go mode)
-        game_finished = getattr(ctx, "finished_game", False)
-        if not game_finished:
-            # Fallback: check if missing_locations is empty (all locations accounted for)
-            # and go mode is active — effectively game complete
-            missing = getattr(ctx, "missing_locations", None)
-            if missing is not None and len(missing) == 0 and len(getattr(ctx, "server_locations", [])) > 0:
-                game_finished = True
-
-        if game_finished:
-            labels["go_mode"].text = "[color=00FF7F][b]Complete[/b][/color]"
-            ctx._go_mode_details = "[color=00FF7F][b]Game Complete![/b][/color]\n\nCongratulations — goal achieved!"
-        elif mw.has_beaten_game(current_state.state, pid):
-            # Go mode YES — find which items are required to stay in go mode
-            required = []
-            prog_items = current_state.state.prog_items[pid]
-            for item_name in list(prog_items.keys()):
-                if item_name not in real_item_names:
-                    continue
-                try:
-                    test_state = current_state.state.copy()
-                    del test_state.prog_items[pid][item_name]
-                    test_state.stale[pid] = True
-                    if not mw.completion_condition[pid](test_state):
-                        count = prog_items[item_name]
-                        if count > 1:
-                            required.append(f"{count}x {item_name}")
-                        else:
-                            required.append(item_name)
-                except Exception:
-                    continue
-            labels["go_mode"].text = "[color=00BFFF]Yes[/color] [color=888888](click for details)[/color]"
-            if required:
-                details = "[color=00BFFF][b]Go Mode: Yes[/b][/color]\n\n"
-                details += "Items required for Go Mode:\n"
-                for item in sorted(required):
-                    details += f"  [color=00FF7F]✓[/color] {item}\n"
-            else:
-                details = "[color=00BFFF][b]Go Mode: Yes[/b][/color]\n\nAll completion requirements satisfied — go finish the game!"
-            ctx._go_mode_details = details
+        if mw.has_beaten_game(current_state.state, current_world.player):
+            labels["go_mode"].text = "[color=00BFFF]Yes[/color]"
         elif (current_state.glitches_state and
-              mw.has_beaten_game(current_state.glitches_state, pid)):
+              mw.has_beaten_game(current_state.glitches_state, current_world.player)):
             labels["go_mode"].text = "[color=FFFF00]Glitched[/color]"
-            ctx._go_mode_details = "[color=FFFF00][b]Go Mode: Glitched[/b][/color]\n\nBeatable via glitched logic only."
         else:
-            # Go mode NO — find items needed for completion by comparing current state
-            # against a complete state that can beat the game.
-            needed = []
-            try:
-                # Build a complete state with all items
-                complete_state = mw.get_all_state(False)
-
-                # Find items in the complete state that we don't have
-                complete_prog = complete_state.prog_items[pid]
-                current_prog = current_state.state.prog_items[pid]
-                missing_from_complete = []
-                for item_name, need_count in complete_prog.items():
-                    if item_name not in real_item_names:
-                        continue
-                    have_count = current_prog.get(item_name, 0)
-                    if have_count < need_count:
-                        missing_from_complete.append((item_name, have_count, need_count))
-
-                # For each missing item, find the MINIMUM count needed for completion
-                # by removing copies one at a time from the complete state
-                for item_name, have_count, full_count in missing_from_complete:
-                    try:
-                        # Find minimum count needed: reduce from full_count until completion fails
-                        min_needed = 0
-                        for test_count in range(full_count - 1, -1, -1):
-                            test_state = complete_state.copy()
-                            if test_count == 0:
-                                del test_state.prog_items[pid][item_name]
-                            else:
-                                test_state.prog_items[pid][item_name] = test_count
-                            test_state.stale[pid] = True
-                            if not mw.completion_condition[pid](test_state):
-                                min_needed = test_count + 1
-                                break
-                        # How many more does the player need beyond what they have?
-                        still_need = max(0, min_needed - have_count)
-                        if still_need > 0:
-                            if still_need > 1:
-                                needed.append(f"{still_need}x {item_name}")
-                            else:
-                                needed.append(item_name)
-                    except Exception:
-                        pass
-
-                # If strict check found nothing, show all missing items
-                if not needed and missing_from_complete:
-                    for item_name, have_count, need_count in missing_from_complete:
-                        diff = need_count - have_count
-                        if diff > 1:
-                            needed.append(f"{diff}x {item_name}")
-                        else:
-                            needed.append(item_name)
-            except Exception:
-                pass
-
-            labels["go_mode"].text = "[color=FF3030]No[/color] [color=888888](click for details)[/color]"
-            if needed:
-                details = "[color=FF3030][b]Go Mode: No[/b][/color]\n\n"
-                details += "Items still needed for completion:\n"
-                for item in sorted(needed):
-                    details += f"  [color=EE2020]✗[/color] {item}\n"
-            else:
-                details = "[color=FF3030][b]Go Mode: No[/b][/color]\n\nCould not determine which items are needed."
-            ctx._go_mode_details = details
+            labels["go_mode"].text = "[color=FF3030]No[/color]"
     else:
         labels["go_mode"].text = "—"
 
@@ -1940,9 +1759,7 @@ def _json_to_markup_satisfied(parts: list, state=None) -> str:
         color    = part.get("color", None)
 
         clean = _strip_all_markup(raw_text)
-        # Replace brackets with parentheses to avoid breaking Kivy markup parsing.
-        # Game logic often uses [...] notation which conflicts with Kivy's [color=...] tags.
-        safe  = clean.replace("[", "(").replace("]", ")")
+        safe  = clean.replace("[", "\\[")
 
         if ptype == "color" and color:
             if color == "green":
@@ -1981,22 +1798,17 @@ def _json_to_markup(parts: list) -> str:
         ptype = part.get("type", "text")
         color = part.get("color", None)
 
-        # Sanitize: strip any existing markup and replace brackets that would
-        # conflict with Kivy's markup parser.
-        clean = _strip_all_markup(text)
-        safe  = clean.replace("[", "(").replace("]", ")")
-
         if ptype == "color" and color:
             hex_col = _COLOR_MAP.get(color, "FFFFFF")
-            out.append(f"[color={hex_col}]{safe}[/color]")
+            out.append(f"[color={hex_col}]{text}[/color]")
         else:
-            tl = clean.strip().lower()
+            tl = text.strip().lower()
             if tl == "true":
-                out.append(f"[color=888888]{safe}[/color]")
-            elif tl == "false" or clean.startswith("Missing "):
-                out.append(f"[color=EE2020]{safe}[/color]")
+                out.append(f"[color=888888]{text}[/color]")
+            elif tl == "false" or text.startswith("Missing "):
+                out.append(f"[color=EE2020]{text}[/color]")
             else:
-                out.append(safe)
+                out.append(text)
     return "".join(out)
 
 
@@ -2005,85 +1817,13 @@ def _plain_to_markup(text: str) -> str:
     import re
     # Strip all Kivy markup tags first
     text = _strip_all_markup(text)
-    # Replace any remaining brackets with parentheses so they don't conflict
-    # with Kivy markup (game logic like Cuphead uses [Has some of ...] notation).
-    text = text.replace("[", "(").replace("]", ")")
+    # Also remove any remaining [...] bracket groups that aren't our content
+    # (Cuphead uses [Has some of (...)] syntax which confuses Kivy markup)
+    text = re.sub(r'\[[^\]]*\]', '', text)
     result = []
-
-    def _color_compound_block(block_text):
-        """Color a 'Missing all/some of (...)' block — Found items gray, Missing items red, structure default."""
-        # Find the content inside the parentheses
-        paren_start = block_text.find("(")
-        if paren_start == -1:
-            # No parens, color the whole thing red
-            return f"[color=EE2020]{block_text}[/color]"
-        
-        # The prefix before "(" — e.g. "Missing some of " — color red without the paren
-        prefix_text = block_text[:paren_start]  # "Missing some of "
-        paren_open = "("
-        suffix = ""
-        # Find matching close paren
-        paren_end = block_text.rfind(")")
-        if paren_end > paren_start:
-            inner = block_text[paren_start + 1:paren_end]
-            suffix = block_text[paren_end:]  # ")" or "))"
-        else:
-            inner = block_text[paren_start + 1:]
-
-        # Process the inner content: split on ";" to get Found/Missing sections
-        inner_result = []
-        sections = inner.split(";")
-        for i, section in enumerate(sections):
-            stripped = section.strip()
-            if stripped.startswith("Found:"):
-                inner_result.append(f"[color=888888]{section}[/color]")
-            elif stripped.startswith("Missing:"):
-                inner_result.append(f"[color=EE2020]{section}[/color]")
-            else:
-                inner_result.append(f"[color=EE2020]{section}[/color]")
-            if i < len(sections) - 1:
-                inner_result.append(";")
-
-        return f"[color=EE2020]{prefix_text}[/color]{paren_open}" + "".join(inner_result) + suffix
-
-    def _color_found_block(block_text):
-        """Color a 'Has all/some of (Found: X, Y; Missing: Z)' block — Found gray, Missing red."""
-        paren_start = block_text.find("(")
-        if paren_start == -1:
-            return f"[color=888888]{block_text}[/color]"
-        
-        prefix_text = block_text[:paren_start]
-        paren_open = "("
-        suffix = ""
-        paren_end = block_text.rfind(")")
-        if paren_end > paren_start:
-            inner = block_text[paren_start + 1:paren_end]
-            suffix = block_text[paren_end:]
-        else:
-            inner = block_text[paren_start + 1:]
-
-        inner_result = []
-        sections = inner.split(";")
-        for i, section in enumerate(sections):
-            stripped = section.strip()
-            if stripped.startswith("Found:"):
-                inner_result.append(f"[color=888888]{section}[/color]")
-            elif stripped.startswith("Missing:"):
-                inner_result.append(f"[color=EE2020]{section}[/color]")
-            else:
-                inner_result.append(section)
-            if i < len(sections) - 1:
-                inner_result.append(";")
-
-        return f"{prefix_text}{paren_open}" + "".join(inner_result) + suffix
-
     pattern = re.compile(
-        r'\bHas\s+all\s+of\s*\([^)]*\)'        # "Has all of (...)" — full block
-        r'|\bHas\s+some\s+of\s*\([^)]*\)'      # "Has some of (...)" — full block
-        r'|\bMissing\s+all\s+of\s*\([^)]*\)'   # "Missing all of (...)" — full block
-        r'|\bMissing\s+some\s+of\s*\([^)]*\)'  # "Missing some of (...)" — full block
-        r'|\bMissing\b[^,);]*'                  # "Missing X" — up to comma/paren/semi
-        r'|\bFound:[^;)]*'                      # "Found: X, Y" — up to semicolon/paren
+        r'\bMissing\b[^,);]*'
+        r'|\bFound:[^,);]*'
         r'|\bTrue\b(?!\s*\()'
         r'|\bFalse\b'
     )
@@ -2094,12 +1834,6 @@ def _plain_to_markup(text: str) -> str:
         tl = token.strip().lower()
         if tl == "true" or token.strip().startswith("Found:"):
             result.append(f"[color=888888]{token}[/color]")
-        elif token.strip().startswith("Has all of") or token.strip().startswith("Has some of"):
-            # "Has" compound block — color Found gray, Missing red
-            result.append(_color_found_block(token))
-        elif token.strip().startswith("Missing all of") or token.strip().startswith("Missing some of"):
-            # "Missing" compound block — color interior parts separately
-            result.append(_color_compound_block(token))
         else:
             result.append(f"[color=EE2020]{token}[/color]")
         last = m.end()
@@ -2111,9 +1845,7 @@ def _plain_to_markup_satisfied(text: str) -> str:
     """Like _plain_to_markup but for in-logic — highlights satisfied conditions green."""
     import re
     text = _strip_all_markup(text)
-    # Replace any remaining brackets with parentheses so they don't conflict
-    # with Kivy markup (game logic like Cuphead uses [Has some of ...] notation).
-    text = text.replace("[", "(").replace("]", ")")
+    text = re.sub(r'\[[^\]]*\]', '', text)
     result = []
     pattern = re.compile(
         r'\bMissing\b[^,);]*'
@@ -2133,33 +1865,6 @@ def _plain_to_markup_satisfied(text: str) -> str:
         last = m.end()
     result.append(text[last:])
     return "".join(result)
-
-
-def _find_satisfying_items(rule, state, mw, pid) -> list:
-    """For an in-logic rule: find which of the player's current progression items
-    are required by this rule — i.e., removing them would make the rule fail.
-    Returns a list of item names that the player has and the rule depends on."""
-    try:
-        found = []
-        prog_items = state.prog_items[pid]
-        if not prog_items:
-            return []
-        for item_name, count in list(prog_items.items()):
-            try:
-                test_state = state.copy()
-                # Remove all copies of this item
-                del test_state.prog_items[pid][item_name]
-                test_state.stale[pid] = True
-                if not rule(test_state):
-                    if count > 1:
-                        found.append(f"{count}x {item_name}")
-                    else:
-                        found.append(item_name)
-            except Exception:
-                continue
-        return found[:10]  # cap to avoid wall of text
-    except Exception:
-        return []
 
 
 def _find_unlocking_items(rule, state, mw, pid) -> list:
@@ -2189,42 +1894,6 @@ def _find_unlocking_items(rule, state, mw, pid) -> list:
         return []
 
 
-def _find_required_items_multi(rule, state, mw, pid) -> list:
-    """Brute-force for complex rules: add ALL items to make the rule pass,
-    then remove them one at a time to find which are actually required.
-    Works for rules that need multiple items simultaneously."""
-    try:
-        real_item_names = set(mw.worlds[pid].item_name_to_id.keys())
-        already_have = set(state.prog_items[pid].keys())
-
-        # Build a full state with all items collected
-        full_state = mw.get_all_state(False)
-
-        # Verify the rule passes with all items
-        if not rule(full_state):
-            return []  # even with everything, rule doesn't pass — can't help
-
-        # Now remove items one at a time from full state to find which are needed
-        required = []
-        full_prog = full_state.prog_items[pid]
-        for item_name in list(full_prog.keys()):
-            if item_name not in real_item_names:
-                continue
-            if item_name in already_have:
-                continue  # player already has this, not "needed"
-            try:
-                test_state = full_state.copy()
-                del test_state.prog_items[pid][item_name]
-                test_state.stale[pid] = True
-                if not rule(test_state):
-                    required.append(item_name)
-            except Exception:
-                continue
-        return required[:12]  # cap to avoid wall of text
-    except Exception:
-        return []
-
-
 def _load_check_sound() -> object:
     """Extract and load the bundled check sound. Returns a SoundLoader sound or None."""
     return _load_bundled_sound("emotion_success.wav")
@@ -2241,36 +1910,28 @@ def _load_bundled_sound(filename: str) -> object:
         import zipfile, tempfile, os
         from kivy.core.audio import SoundLoader
 
+        apworld_path = None
         import worlds.tracker_addons as _self_mod
         mod_file = getattr(_self_mod, "__file__", None)
-
-        # Case 1: Running from .apworld (zip) — extract the sound file
         if mod_file and ".apworld" in mod_file:
             apworld_path = mod_file.split(".apworld")[0] + ".apworld"
-            if not os.path.exists(apworld_path):
-                return None
 
-            tmp_dir = os.path.join(tempfile.gettempdir(), "ap_tracker_addons")
-            os.makedirs(tmp_dir, exist_ok=True)
-            out_path = os.path.join(tmp_dir, filename)
+        if not apworld_path or not os.path.exists(apworld_path):
+            return None
 
-            with zipfile.ZipFile(apworld_path, "r") as zf:
-                for name in zf.namelist():
-                    if name.endswith(filename):
-                        with zf.open(name) as src, open(out_path, "wb") as dst:
-                            dst.write(src.read())
-                        break
+        tmp_dir = os.path.join(tempfile.gettempdir(), "ap_tracker_addons")
+        os.makedirs(tmp_dir, exist_ok=True)
+        out_path = os.path.join(tmp_dir, filename)
 
-            if os.path.exists(out_path):
-                return SoundLoader.load(out_path)
+        with zipfile.ZipFile(apworld_path, "r") as zf:
+            for name in zf.namelist():
+                if name.endswith(filename):
+                    with zf.open(name) as src, open(out_path, "wb") as dst:
+                        dst.write(src.read())
+                    break
 
-        # Case 2: Running from source directory — load directly from the module's folder
-        elif mod_file:
-            mod_dir = os.path.dirname(os.path.abspath(mod_file))
-            sound_path = os.path.join(mod_dir, filename)
-            if os.path.exists(sound_path):
-                return SoundLoader.load(sound_path)
-
+        if os.path.exists(out_path):
+            return SoundLoader.load(out_path)
     except Exception as exc:
         logger.debug(f"tracker_addons: could not load sound {filename}: {exc}")
     return None
@@ -2671,12 +2332,6 @@ def _add_location_lookup_tab(ctx) -> None:
         d_receiver.text = f"  For    : {receiver}" if receiver else ""
         d_hint.text     = f"  Hint   : {hint_txt}" if hint_txt else ""
 
-        # --- Skip logic path for checked locations ---
-        if status == "Checked":
-            d_logic_header.text = ""
-            d_logic_text.text = ""
-            return
-
         # --- Logic path ---
         try:
             tracker_struct = getattr(ctx, "_last_tracker_state", None)
@@ -2700,7 +2355,6 @@ def _add_location_lookup_tab(ctx) -> None:
 
             location = mw.get_location(location_name, pid)
             path_lines = []
-            real_item_names = set(current_world.item_name_to_id.keys())
 
             def _rule_str(rule, st):
                 """Get human-readable Kivy markup string for an access rule."""
@@ -2720,18 +2374,22 @@ def _add_location_lookup_tab(ctx) -> None:
                 if hasattr(rule, "explain_json"):
                     try:
                         parts = rule.explain_json(st)
-                        return _json_to_markup_satisfied(parts, st)
+                        all_text = "".join(str(p.get("text","")) for p in parts)
+                        if "[color=" not in all_text and "\\[" not in all_text:
+                            return _json_to_markup_satisfied(parts, st)
                     except Exception:
                         pass
                 if hasattr(rule, "explain_str"):
                     txt = rule.explain_str(st)
                     if txt:
+                        txt = _strip_all_markup(txt)
+                        if "[" in txt or "\\[" in txt:
+                            return None
                         return _plain_to_markup_satisfied(txt)
                 return None
 
             def _safe(s):
-                """Sanitize text for use in Kivy markup — replace brackets with parens."""
-                return s.replace("[", "(").replace("]", ")") if s else s
+                return s.replace("[", "\\[") if s else s
 
             # --- REACHABLE: check against tracker_core's authoritative in-logic set ---
             in_logic_ids = set(ctx.tracker_core.locations_available)
@@ -2768,12 +2426,6 @@ def _add_location_lookup_tab(ctx) -> None:
                             line = f"[color=6495ED]{_safe(clean_entrance_name)}[/color]"
                             if rule_txt:
                                 line += f": {rule_txt}"
-                            else:
-                                # No explain method — try to find which items satisfy this rule
-                                satisfying = _find_satisfying_items(ent.access_rule, use_state, mw, pid)
-                                if satisfying:
-                                    items_str = ", ".join(f"[color=00FF7F]{_safe(i)}[/color]" for i in satisfying)
-                                    line += f": Has {items_str}"
                             path_lines.append(line)
                         except Exception:
                             path_lines.append(f"[color=6495ED]{_safe(clean_entrance_name)}[/color]")
@@ -2784,130 +2436,7 @@ def _add_location_lookup_tab(ctx) -> None:
                 if rule_txt:
                     path_lines.append(f"[color=00FF7F]→ {safe_loc}[/color]: {rule_txt}")
                 else:
-                    # No explain method — try to find which items satisfy the location rule
-                    satisfying = _find_satisfying_items(location.access_rule, use_state, mw, pid)
-                    if satisfying:
-                        items_str = ", ".join(f"[color=00FF7F]{_safe(i)}[/color]" for i in satisfying)
-                        path_lines.append(f"[color=00FF7F]→ {safe_loc}[/color]: Has {items_str}")
-                    else:
-                        path_lines.append(f"[color=00FF7F]→ {safe_loc}[/color]")
-
-                # --- Summary: all progression items that make this location reachable ---
-                # Extract item names referenced as "Found" or satisfied in the rule
-                # explanations along the path — these are the items the logic says you have.
-                path_lines.append("")
-                path_lines.append("[color=888888]Progression items making this reachable:[/color]")
-                try:
-                    found_items = set()
-
-                    # First, parse the already-rendered path lines for item names
-                    # that appear after "Has " in the displayed text
-                    import re as _re_found
-                    path_text_for_found = "\n".join(path_lines)
-                    path_text_plain_found = _strip_all_markup(path_text_for_found)
-                    # Match "Has X" — capture everything after Has up to end of line or &/|/)
-                    for m in _re_found.finditer(r'\bHas\s+(.+?)(?:\s*[&|)]\s*|\n|$)', path_text_plain_found):
-                        has_content = m.group(1).strip()
-                        # Split by comma in case it's a list like "8x Item A, 9x Item B"
-                        for candidate in has_content.split(","):
-                            candidate = candidate.strip().rstrip(")").rstrip(",")
-                            if not candidate:
-                                continue
-                            # Strip quantity prefix like "8x ", "64x "
-                            stripped = _re_found.sub(r'^\d+x\s+', '', candidate).strip()
-                            if stripped and stripped in real_item_names:
-                                found_items.add(stripped)
-                            elif candidate in real_item_names:
-                                found_items.add(candidate)
-                    # Match "Found: X, Y" patterns
-                    for m in _re_found.finditer(r'Found:\s*([^);]*)', path_text_plain_found):
-                        for candidate in _re_found.split(r'[;,]', m.group(1)):
-                            candidate = candidate.strip().rstrip(")").rstrip(",").strip()
-                            stripped = _re_found.sub(r'\s*x\d+$', '', candidate).strip()
-                            if stripped and stripped in real_item_names:
-                                found_items.add(stripped)
-                            elif candidate in real_item_names:
-                                found_items.add(candidate)
-
-                    def _extract_found_from_rule(rule, st):
-                        """Extract item names mentioned as satisfied/found in a rule's explanation."""
-                        # Try explain_json first — most structured
-                        if hasattr(rule, "explain_json"):
-                            try:
-                                parts = rule.explain_json(st)
-                                for i, part in enumerate(parts):
-                                    text = str(part.get("text", "")).strip()
-                                    color = part.get("color", "")
-                                    # Green-colored parts are satisfied conditions
-                                    if color == "green" and text in real_item_names:
-                                        found_items.add(text)
-                                    # "Found: X; Y; Z" patterns in text content
-                                    if "Found:" in text and "Missing:" not in text:
-                                        after = text.split("Found:", 1)[1]
-                                        for candidate in after.split(";"):
-                                            candidate = candidate.strip().rstrip(")")
-                                            if candidate in real_item_names:
-                                                found_items.add(candidate)
-                                    elif "Found:" in text and "Missing:" in text:
-                                        # Mixed: only take the Found portion before Missing
-                                        found_part = text.split("Missing:")[0]
-                                        if "Found:" in found_part:
-                                            after = found_part.split("Found:", 1)[1]
-                                            for candidate in after.split(";"):
-                                                candidate = candidate.strip().rstrip(")")
-                                                if candidate in real_item_names:
-                                                    found_items.add(candidate)
-                            except Exception:
-                                pass
-                        # Also try explain_str
-                        if hasattr(rule, "explain_str"):
-                            try:
-                                txt = rule.explain_str(st)
-                                if txt:
-                                    txt = _strip_all_markup(txt)
-                                    import re as _re
-                                    # Extract from "Found: item1; item2" — only items after Found, not Missing
-                                    for m in _re.finditer(r'Found:\s*([^)]*?)(?:\s*;\s*Missing:|[)]|$)', txt):
-                                        for candidate in m.group(1).split(";"):
-                                            candidate = candidate.strip().rstrip(")")
-                                            if candidate in real_item_names:
-                                                found_items.add(candidate)
-                                    # "Has all of (Found: X; Missing: Y)" — only take Found items
-                                    for m in _re.finditer(r'Has (?:all|some) of \(([^)]+)\)', txt):
-                                        content = m.group(1)
-                                        if "Found:" in content:
-                                            found_section = content.split("Missing:")[0]
-                                            found_section = found_section.split("Found:", 1)[1] if "Found:" in found_section else ""
-                                            for candidate in found_section.split(";"):
-                                                candidate = candidate.strip().rstrip(",")
-                                                if candidate in real_item_names:
-                                                    found_items.add(candidate)
-                            except Exception:
-                                pass
-
-                    # Collect from all entrance rules along the path
-                    for _rn, ent_name in pairs:
-                        if ent_name:
-                            try:
-                                ent = current_world.get_entrance(ent_name)
-                                _extract_found_from_rule(ent.access_rule, use_state)
-                            except Exception:
-                                pass
-                    # And the location's own rule
-                    _extract_found_from_rule(location.access_rule, use_state)
-
-                    if found_items:
-                        prog_items = use_state.prog_items[pid]
-                        for item in sorted(found_items):
-                            count = prog_items.get(item, 1)
-                            if count > 1:
-                                path_lines.append(f"  [color=00FF7F]✓[/color] {count}x {_safe(item)}")
-                            else:
-                                path_lines.append(f"  [color=00FF7F]✓[/color] {_safe(item)}")
-                    else:
-                        path_lines.append("  [color=888888](no specific items required — always reachable)[/color]")
-                except Exception:
-                    path_lines.append("  [color=888888](could not determine)[/color]")
+                    path_lines.append(f"[color=00FF7F]→ {safe_loc}[/color]")
 
             else:
                 # --- NOT REACHABLE: show what's needed ---
@@ -3036,172 +2565,8 @@ def _add_location_lookup_tab(ctx) -> None:
                     else:
                         path_lines.append("  [color=888888](no specific rule found — game may use dynamic logic)[/color]")
 
-                # --- Summary: progression items needed to make this reachable ---
-                path_lines.append("")
-                path_lines.append("[color=888888]Progression items needed to make this reachable:[/color]")
-                try:
-                    missing_items = set()
-                    missing_events = set()
-
-                    # Parse the already-generated path_lines for missing items/events.
-                    # The display text above already contains the logic explanations —
-                    # extract anything marked as "Missing" from that rendered text.
-                    import re as _re
-                    path_text_raw = "\n".join(path_lines)
-                    # Strip all Kivy markup to get plain text
-                    path_text_plain = _strip_all_markup(path_text_raw)
-
-                    def _try_add_candidate(candidate):
-                        """Try to match a candidate string to an item, stripping quantity suffixes."""
-                        candidate = candidate.strip().rstrip(")").rstrip(",").strip()
-                        if not candidate:
-                            return
-                        # Direct match
-                        if candidate in real_item_names:
-                            missing_items.add(candidate)
-                            return
-                        # Strip quantity suffix like "x1", "x3", " x1"
-                        stripped = _re.sub(r'\s*x\d+$', '', candidate).strip()
-                        if stripped and stripped in real_item_names:
-                            missing_items.add(stripped)
-                            return
-                        # If not a real item, treat as event (if meaningful text)
-                        name = stripped if stripped else candidate
-                        if len(name) > 1 and not name.startswith("("):
-                            missing_events.add(name)
-
-                    # Match "Missing: X, Y, Z" or "Missing: X; Y; Z" inside parentheses
-                    # This covers "Missing all of (Missing: A, B, C)" patterns
-                    for m in _re.finditer(r'Missing:\s*([^)]+)', path_text_plain):
-                        content = m.group(1)
-                        # Split on both comma and semicolon
-                        for candidate in _re.split(r'[;,]', content):
-                            _try_add_candidate(candidate)
-
-                    # Match standalone "Missing X" (not followed by ":" or "all of")
-                    # but skip "Missing all of" and "Missing:" which are handled above
-                    for m in _re.finditer(r'\bMissing\s+(?!all of|some of)([^,;&|)\n:]+)', path_text_plain):
-                        _try_add_candidate(m.group(1))
-
-                    # Match "needs X, Y" patterns (from brute-force _find_unlocking_items)
-                    for m in _re.finditer(r'\bneeds\s+([^\n]+)', path_text_plain):
-                        for candidate in _re.split(r',', m.group(1)):
-                            _try_add_candidate(candidate)
-
-                    # Also try structured extraction from rules directly
-                    def _extract_missing_from_rule(rule, st):
-                        """Extract item/event names from rule's explain methods."""
-                        if hasattr(rule, "explain_json"):
-                            try:
-                                parts = rule.explain_json(st)
-                                for part in parts:
-                                    text = str(part.get("text", "")).strip()
-                                    color = part.get("color", "")
-                                    if color == "red" and text:
-                                        _try_add_candidate(text)
-                                    if "Missing:" in text:
-                                        after = text.split("Missing:", 1)[1]
-                                        if "Found:" in after:
-                                            after = after.split("Found:")[0]
-                                        for candidate in _re.split(r'[;,]', after):
-                                            _try_add_candidate(candidate)
-                            except Exception:
-                                pass
-                        if hasattr(rule, "explain_str"):
-                            try:
-                                txt = rule.explain_str(st)
-                                if txt:
-                                    txt = _strip_all_markup(txt)
-                                    for m2 in _re.finditer(r'Missing:\s*([^)]+)', txt):
-                                        for candidate in _re.split(r'[;,]', m2.group(1)):
-                                            _try_add_candidate(candidate)
-                                    for m2 in _re.finditer(r'\bMissing\s+(?!all of|some of|:)([^,;&|)\n:]+)', txt):
-                                        _try_add_candidate(m2.group(1))
-                            except Exception:
-                                pass
-
-                    # Run structured extraction on all relevant rules
-                    if not location.access_rule(state):
-                        _extract_missing_from_rule(location.access_rule, state)
-                    for ent_name, _ in blocking:
-                        try:
-                            ent = current_world.get_entrance(ent_name)
-                            if not ent.access_rule(state):
-                                _extract_missing_from_rule(ent.access_rule, state)
-                        except Exception:
-                            pass
-                    parent_reg = location.parent_region
-                    if parent_reg and parent_reg not in reachable_now:
-                        for ent in parent_reg.entrances:
-                            if not ent.access_rule(state):
-                                _extract_missing_from_rule(ent.access_rule, state)
-
-                    # Brute-force fallback if still nothing found
-                    if not missing_items and not missing_events:
-                        all_rules_to_check = []
-                        if not location.access_rule(state):
-                            all_rules_to_check.append(location.access_rule)
-                        for ent_name, _ in blocking:
-                            try:
-                                ent = current_world.get_entrance(ent_name)
-                                if not ent.access_rule(state):
-                                    all_rules_to_check.append(ent.access_rule)
-                            except Exception:
-                                pass
-                        if parent_reg and parent_reg not in reachable_now:
-                            for ent in parent_reg.entrances:
-                                if not ent.access_rule(state):
-                                    all_rules_to_check.append(ent.access_rule)
-                        # Try single-item brute-force first
-                        for rule in all_rules_to_check:
-                            unlocking = _find_unlocking_items(rule, state, mw, pid)
-                            for item in unlocking:
-                                if item in real_item_names:
-                                    missing_items.add(item)
-                        # If single-item didn't work, try multi-item approach
-                        # (add all items, then remove one at a time to find required ones)
-                        if not missing_items:
-                            for rule in all_rules_to_check:
-                                required = _find_required_items_multi(rule, state, mw, pid)
-                                for item in required:
-                                    if item in real_item_names:
-                                        missing_items.add(item)
-
-                    if missing_items or missing_events:
-                        for item in sorted(missing_items):
-                            path_lines.append(f"  [color=EE2020]✗[/color] {_safe(item)}")
-                        for event in sorted(missing_events):
-                            path_lines.append(f"  [color=EE2020]✗[/color] {_safe(event)} [color=888888](event)[/color]")
-                    else:
-                        path_lines.append("  [color=888888](could not determine specific items)[/color]")
-
-                    # --- Items currently obtained for this location ---
-                    obtained_items = set()
-
-                    # Extract "Found:" items only from the displayed path text above
-                    for m in _re.finditer(r'Found:\s*([^);]*)', path_text_plain):
-                        for candidate in _re.split(r'[;,]', m.group(1)):
-                            candidate = candidate.strip().rstrip(")").rstrip(",").strip()
-                            if not candidate:
-                                continue
-                            stripped = _re.sub(r'\s*x\d+$', '', candidate).strip()
-                            if stripped and stripped in real_item_names:
-                                obtained_items.add(stripped)
-                            elif candidate in real_item_names:
-                                obtained_items.add(candidate)
-
-                    if obtained_items:
-                        path_lines.append("")
-                        path_lines.append("[color=888888]Items currently obtained for this location:[/color]")
-                        for item in sorted(obtained_items):
-                            path_lines.append(f"  [color=00FF7F]✓[/color] {_safe(item)}")
-
-                except Exception:
-                    path_lines.append("  [color=888888](could not determine)[/color]")
-
             d_logic_header.text = "[color=888888]Logic Path / Requirements:[/color]"
             d_logic_text.text = "\n".join(path_lines) if path_lines else "[color=888888](no info)[/color]"
-            d_logic_text.text += f"\n\n[color=555555]build: {_BUILD_TIMESTAMP}[/color]"
 
         except Exception as exc:
             msg = str(exc)
@@ -3242,31 +2607,30 @@ def _install_patch_on_ctx(ctx) -> None:
         result = _original(*args, **kwargs)
         # Cache the last tracker state for UI use without re-running updateTracker
         ctx._last_tracker_state = result
-        # --- Check sound: play when a location gets checked ---
+        # --- Check sound: play when a location that was in-logic gets checked ---
         # Cooldown prevents spam when auto-collect fires many checks at once
         try:
             if getattr(ctx, "_check_sound_enabled", True):
                 sound = getattr(ctx, "_check_sound", None)
-                prev_checked = getattr(ctx, "_prev_checked_locations", None)
-                # First update after connect: seed with current state, don't play
-                if prev_checked is None:
-                    ctx._prev_checked_locations = set(ctx.checked_locations)
-                else:
-                    new_checked = ctx.checked_locations - prev_checked
-                    if new_checked:
+                prev_checked = getattr(ctx, "_prev_checked_locations", set())
+                new_checked = ctx.checked_locations - prev_checked
+                if new_checked:
+                    # Only play if at least one newly checked location was previously in-logic
+                    prev_in_logic = getattr(ctx, "_prev_in_logic_ids", set())
+                    if new_checked & prev_in_logic:
                         import time
                         now = time.time()
                         last_played = getattr(ctx, "_check_sound_last_played", 0)
                         if now - last_played >= 3.0:  # 3 second cooldown
                             if sound:
                                 try:
-                                    sound.volume = getattr(ctx, "_check_sound_volume", 1.0)
                                     sound.stop()
                                     sound.play()
                                 except Exception:
                                     pass
                             ctx._check_sound_last_played = now
-                    ctx._prev_checked_locations = set(ctx.checked_locations)
+                ctx._prev_checked_locations = set(ctx.checked_locations)
+                ctx._prev_in_logic_ids = set(ctx.tracker_core.locations_available)
         except Exception:
             pass
 
@@ -3316,31 +2680,30 @@ def _install_patch_on_ctx(ctx) -> None:
                             sender = ctx.player_names.get(net_item.player, f"Player {net_item.player}")
                             _show_toast(f"⬆ {item_name}\nfrom {sender}", color="AF99EF")
                 ctx._toast_prev_items_count = len(ctx.items_received)
+                
+                # --- Refresh Hintable Items tab when new items received ---
+                if getattr(ctx, "_hintable_tab_installed", False):
+                    try:
+                        _refresh_hintable_tab(ctx, result)
+                    except Exception as exc:
+                        logger.debug(f"hintable tab refresh on items error: {exc}")
         except Exception:
             pass
 
-        # --- Goal fanfare: play once when game TRANSITIONS to completed ---
+        # --- Goal fanfare: play once when all locations cleared and goal reached ---
         try:
             if getattr(ctx, "_fanfare_sound_enabled", True):
                 fanfare = getattr(ctx, "_fanfare_sound", None)
-                if fanfare:
-                    # Check completion: server flag OR all locations done
-                    game_done = getattr(ctx, "finished_game", False)
-                    if not game_done:
-                        missing = getattr(ctx, "missing_locations", None)
-                        if missing is not None and len(missing) == 0 and len(getattr(ctx, "server_locations", [])) > 0:
-                            game_done = True
-                    was_done = getattr(ctx, "_prev_game_done", None)
-                    # Only play on transition: was NOT done → now IS done
-                    # Skip if was_done is None (first update — don't know previous state)
-                    if game_done and was_done is False:
+                if fanfare and not getattr(ctx, "_fanfare_played", False):
+                    all_clear = len(ctx.missing_locations) == 0 and len(ctx.server_locations) > 0
+                    goal_reached = getattr(ctx, "finished_game", False)
+                    if all_clear and goal_reached:
                         try:
-                            fanfare.volume = getattr(ctx, "_fanfare_sound_volume", 1.0)
                             fanfare.stop()
                             fanfare.play()
                         except Exception:
                             pass
-                    ctx._prev_game_done = game_done
+                        ctx._fanfare_played = True
         except Exception:
             pass
         # Opportunistically scout checked locations so Location Lookup can show items
@@ -3366,21 +2729,12 @@ def _install_patch_on_ctx(ctx) -> None:
                     _record_to_history(slot_name)
             except Exception:
                 pass
-        # Refresh Hintable Items when game/slot changes
+        # Refresh Hintable Items when items received or game/slot changes
         if getattr(ctx, "_hintable_tab_installed", False):
-            current_game = ctx.tracker_core.game
-            if current_game and current_game != getattr(ctx, "_hintable_last_game", None):
-                try:
-                    _refresh_hintable_tab(ctx)
-                    ctx._hintable_last_game = current_game
-                except Exception as exc:
-                    logger.error(f"hintable tab refresh error: {exc}")
-            elif current_game:
-                # Update received counts on every tracker update
-                try:
-                    _refresh_hintable_tab(ctx)
-                except Exception:
-                    pass
+            try:
+                _refresh_hintable_tab(ctx, result)
+            except Exception as exc:
+                logger.debug(f"hintable tab refresh error: {exc}")
         # Refresh Summary every update
         if getattr(ctx, "_summary_tab_installed", False):
             try:
@@ -3420,26 +2774,14 @@ def _install_patch_on_ctx(ctx) -> None:
         ctx._check_sound_enabled = _settings.get("check_sound_enabled", "true").lower() == "true"
         ctx._fanfare_sound_enabled = _settings.get("fanfare_sound_enabled", "true").lower() == "true"
         ctx._custom_export_path  = _settings.get("custom_export_path", "")
-        try:
-            ctx._check_sound_volume = float(_settings.get("check_sound_volume", "1.0"))
-        except Exception:
-            ctx._check_sound_volume = 1.0
-        try:
-            ctx._fanfare_sound_volume = float(_settings.get("fanfare_sound_volume", "1.0"))
-        except Exception:
-            ctx._fanfare_sound_volume = 1.0
     except Exception:
         ctx._check_sound_enabled = True
         ctx._custom_export_path  = ""
-        ctx._check_sound_volume = 1.0
-        ctx._fanfare_sound_volume = 1.0
 
     # Load check sound
     try:
         ctx._check_sound = _load_check_sound()
         if ctx._check_sound:
-            try: ctx._check_sound.volume = getattr(ctx, "_check_sound_volume", 1.0)
-            except Exception: pass
             logger.debug("tracker_addons: check sound loaded.")
     except Exception:
         ctx._check_sound = None
@@ -3448,8 +2790,6 @@ def _install_patch_on_ctx(ctx) -> None:
     try:
         ctx._fanfare_sound = _load_fanfare_sound()
         if ctx._fanfare_sound:
-            try: ctx._fanfare_sound.volume = getattr(ctx, "_fanfare_sound_volume", 1.0)
-            except Exception: pass
             logger.debug("tracker_addons: fanfare sound loaded.")
     except Exception:
         ctx._fanfare_sound = None
@@ -3567,6 +2907,7 @@ def _cmd_export_tracker(self, filepath: str = "") -> None:
     The file is also written automatically on every tracker update.
     """
     ctx = self.ctx
+    logger.info(f"export_tracker: command called with filepath={filepath}")
 
     if ctx.tracker_core.player_id is None or ctx.tracker_core.multiworld is None:
         logger.info("export_tracker: not yet connected to a game - nothing to export.")
@@ -3574,21 +2915,112 @@ def _cmd_export_tracker(self, filepath: str = "") -> None:
 
     # Ensure auto-export is hooked in (in case something unusual happened)
     _install_patch_on_ctx(ctx)
+    logger.info("export_tracker: patch installed")
 
     out_path = filepath.strip() if filepath.strip() else _get_auto_export_path(ctx)
     out_path = os.path.expandvars(os.path.expanduser(out_path))
+    logger.info(f"export_tracker: out_path = {out_path}")
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    logger.info(f"export_tracker: directory created")
 
     # For an on-demand export we call updateTracker() for a fresh snapshot.
     # The patch will handle writing, but we override the path if a custom one
     # was given — so we build+write separately in that case.
     if filepath.strip():
         # Custom path: get a fresh state without triggering the auto-export path
+        logger.info("export_tracker: custom path, calling updateTracker()")
         current_state = ctx.updateTracker()
+        logger.info(f"export_tracker: updateTracker returned, calling _write_export")
         _write_export(out_path, _build_export_lines(ctx, current_state))
+        logger.info(f"export_tracker: wrote to {out_path}")
     else:
         # Default path: just trigger updateTracker, the patch will write it
+        logger.info("export_tracker: default path, calling updateTracker()")
         ctx.updateTracker()
+        logger.info(f"export_tracker: wrote to {_get_auto_export_path(ctx)}")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Base helper functions from Universal Tracker v0.1.4
+# ─────────────────────────────────────────────────────────────────────────────
+
+def stupid_thing(self: "TrackerCommandProcessor"):
+    """Find the most 'Shallow' locations"""
+    if not self.ctx.game:
+        logger.info("Not yet loaded into a game")
+        return
+    struct = self.ctx.updateTracker()
+    multiworld = self.ctx.tracker_core.multiworld
+    if multiworld is None:
+        logger.info("You broke it somehow, don't do that")
+        return
+    tracked_world = self.ctx.tracker_core.get_current_world()
+    assert tracked_world
+    assert struct.state
+    from BaseClasses import Region, CollectionState
+    from typing import Iterator
+    from itertools import zip_longest
+
+    def flist_to_iter(path_value) -> Iterator[str]:
+        while path_value:
+            region_or_entrance, path_value = path_value
+            yield region_or_entrance
+
+    def get_path(state: CollectionState, region: Region) -> int:
+        reversed_path_as_flist = state.path.get(region, (str(region), None))
+        string_path_flat = reversed(list(map(str, flist_to_iter(reversed_path_as_flist))))
+        # Now we combine the flat string list into (region, exit) pairs
+        pathsiter = iter(string_path_flat)
+        pathpairs = zip_longest(pathsiter, pathsiter)
+        return len(list(pathpairs))
+    
+    from collections import defaultdict
+    temp_dict: defaultdict[int, list[Region]] = defaultdict(list)
+    regions = [tracked_world.get_region(region) for region in struct.in_logic_regions]
+    for region in regions:
+        temp_dict[get_path(struct.state, region)].append(region)
+    if len(temp_dict) < 1:
+        logger.error("No regions?")
+        return
+    lowest_steps = temp_dict[sorted(temp_dict.keys())[0]]
+
+    for region in lowest_steps:
+        for location in region.locations:
+            if location.address is not None and location.name in struct.in_logic_locations and location.can_reach(struct.state):
+                logger.info(location.name)
+
+
+def next_progression(self: "TrackerCommandProcessor"):
+    """Finds all items that will unlock a check immediately when collected, and a best guess of how many new checks they will unlock."""
+    from collections import Counter
+    self.ctx.updateTracker()
+    if self.ctx.tracker_core is None or self.ctx.tracker_core.multiworld is None or self.ctx.tracker_core.player_id is None:
+        return
+    baseLocs = len(self.ctx.tracker_core.locations_available)
+    counter = Counter()
+    goal_items = []
+    items_to_check = {item.name for item in self.ctx.tracker_core.multiworld.get_items() if item.player == self.ctx.tracker_core.player_id and item.advancement}
+    for item in items_to_check:
+        self.ctx.tracker_core.manual_items.append(item)
+        update_ret = self.ctx.updateTracker()
+        assert update_ret.state
+        newlocs = len(self.ctx.tracker_core.locations_available) - baseLocs
+        if newlocs:
+            counter[item] = newlocs
+        if self.ctx.tracker_core.multiworld.completion_condition[self.ctx.tracker_core.player_id](update_ret.state):
+            goal_items.append(item)
+        self.ctx.tracker_core.manual_items.pop()
+    if not counter:
+        logger.info("No item will unlock any checks right now.")
+    for (item, count) in counter.most_common():
+        logger.info(f"{item} unlocks {count} check{'s' if count > 1 else ''}{' (and goal)' if item in goal_items else ''}.")
+    self.ctx.updateTracker()
+
+
+@mark_raw
+def glp(self: "TrackerCommandProcessor", dest_name: str = ""):
+    """Alias for get_logical_path"""
+    self.commands["get_logical_path"](self, dest_name)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -3597,4 +3029,8 @@ def _cmd_export_tracker(self, filepath: str = "") -> None:
 
 UT_FUNCTIONS: _UTFunctionsDict = _UTFunctionsDict({
     "export_tracker": _cmd_export_tracker,
+    "stupid_thing": stupid_thing,
+    "next_progression": next_progression,
+    "glp": glp,
 })
+
