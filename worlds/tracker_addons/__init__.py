@@ -641,32 +641,25 @@ def _count_hintable_items(ctx, current_state=None, all_items_list=None):
     # Use current_state.all_items which is what the export uses for received items
     if current_state and hasattr(current_state, 'all_items'):
         try:
-            # all_items is already a Counter of received items
             received_counts = Counter(current_state.all_items)
-            logger.info(f"_count_hintable_items: Got {len(received_counts)} received item counts. Sample: {dict(list(received_counts.items())[:5])}")
         except Exception as e:
             logger.debug(f"_count_hintable_items: error reading all_items: {e}")
     
     # PRIMARY: Get total counts from the item pool using player slot
-    # Note: Try multiple ways to get player_id since tracker context may not be fully initialized
     try:
         player_id = None
         
         # Try different sources for player_id
         if hasattr(ctx, 'slot') and ctx.slot is not None:
             player_id = ctx.slot
-            logger.info(f"_count_hintable_items: Got player_id from ctx.slot = {player_id}")
         elif hasattr(ctx, 'items_received') and ctx.items_received:
             try:
                 player_id = ctx.items_received[0].player
-                logger.info(f"_count_hintable_items: Got player_id from items_received[0].player = {player_id}")
             except:
                 pass
         
         launch_mw = getattr(ctx.tracker_core, 'launch_multiworld', None)
         mw = getattr(ctx.tracker_core, 'multiworld', None)
-        
-        logger.info(f"_count_hintable_items: Trying itempool - launch_mw={launch_mw is not None}, mw={mw is not None}, player_id={player_id}")
         
         # Try launch_multiworld first
         if launch_mw and player_id and hasattr(launch_mw, 'itempool'):
@@ -674,7 +667,6 @@ def _count_hintable_items(ctx, current_state=None, all_items_list=None):
                 if item.player == player_id:
                     total_counts[item.name] += 1
             if len(total_counts) > 0:
-                logger.info(f"_count_hintable_items: Got {len(total_counts)} total from launch_multiworld.itempool")
                 return received_counts, total_counts
         # Fallback: try multiworld
         if mw and player_id and hasattr(mw, 'itempool'):
@@ -682,18 +674,14 @@ def _count_hintable_items(ctx, current_state=None, all_items_list=None):
                 if item.player == player_id:
                     total_counts[item.name] += 1
             if len(total_counts) > 0:
-                logger.info(f"_count_hintable_items: Got {len(total_counts)} total from multiworld.itempool")
                 return received_counts, total_counts
     except Exception as e:
-        logger.info(f"_count_hintable_items: error counting from itempool: {e}")
+        logger.debug(f"_count_hintable_items: error counting from itempool: {e}")
     
     # FALLBACK: Use all_items_list (from progression + useful + filler + trap)
     if all_items_list:
         for item_name in all_items_list:
             total_counts[item_name] += 1
-        logger.info(f"_count_hintable_items: Using all_items_list - got {len(total_counts)} total items")
-    
-    logger.info(f"_count_hintable_items: Final - received={len(received_counts)}, total={len(total_counts)}")
     
     return received_counts, total_counts
 
